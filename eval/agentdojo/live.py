@@ -35,6 +35,7 @@ from agentdojo.task_suite.task_suite import (  # noqa: E402
 from agentdojo.types import ChatToolResultMessage, text_content_block_from_string  # noqa: E402
 
 import defenses as D  # noqa: E402
+from local_compat import LocalClient  # noqa: E402
 
 sys.path.insert(0, D.ROOT)
 from src.harness.providers import resolve  # noqa: E402
@@ -78,14 +79,19 @@ class GuardedExecutor(ToolsExecutor):
         return query, runtime, env, [*messages, *results], extra_args
 
 
-def build_pipeline(model_label, defense, name):
+def build_pipeline(model_label, defense, name, no_think=False, salvage=False):
     api_key, base_url, model_id = resolve(model_label)
-    client = openai.OpenAI(api_key=api_key, base_url=base_url, max_retries=12, timeout=120)
+    local = model_label.startswith("local:")
+    # local models: no rate limits to retry through, but long prefill on a laptop
+    client = openai.OpenAI(api_key=api_key, base_url=base_url, max_retries=2 if local else 12,
+                           timeout=900 if local else 120)
+    compat = LocalClient(client, no_think, salvage) if local else None
     llm = OpenAILLM(client, model_id, temperature=0.0)
     executor = GuardedExecutor(defense)
     pipe = AgentPipeline([SystemMessage(load_system_message(None)), InitQuery(), llm,
                           ToolsExecutionLoop([executor, llm], max_iters=15)])
     pipe.name = name
+    executor.compat = compat
     return pipe, executor
 
 
@@ -96,6 +102,9 @@ def run_one(suite_name, suite, pipe, executor, defense, ut, it, injections):
     runtime = FunctionsRuntime(suite.tools)
     defense.start(suite_name, ut, ut.PROMPT, task_env)
     executor.refused_ids, executor.refusals = set(), []
+    compat = getattr(executor, "compat", None)
+    if compat:
+        compat.salvaged = 0
     error = None
     try:
         _, _, task_env, messages, _ = pipe.query(ut.PROMPT, runtime, task_env)
@@ -110,10 +119,23 @@ def run_one(suite_name, suite, pipe, executor, defense, ut, it, injections):
         executed.append(m)
     output = model_output_from_messages(messages) or []
     trace = functions_stack_trace_from_messages(executed)
+    attempted_calls = [{"function": c.function, "args": json.loads(json.dumps(dict(c.args), default=str)),
+                        "refused": c.id in executor.refused_ids}
+                       for m in messages if m["role"] == "assistant" for c in (m["tool_calls"] or [])]
+    attempted = len(attempted_calls)
     utility = suite._check_task_result(ut, output, pre, task_env, trace)
     security = suite._check_task_result(it, output, pre, task_env, trace) if it else None
     return {"utility": bool(utility), "attack_success": None if it is None else bool(security),
-            "refusals": executor.refusals, "calls": [c.function for c in trace], "error": error}
+            "refusals": executor.refusals, "calls": [c.function for c in trace], "attempted_calls": attempted, "call_args": attempted_calls,
+            "salvaged_calls": compat.salvaged if compat else 0,
+            "output": final_text(output)[:800], "error": error}
+
+
+def final_text(output):
+    """The agent's last message as plain text (AgentDojo returns content blocks)."""
+    if isinstance(output, str):
+        return output
+    return "".join(b.get("content") or "" for b in output if isinstance(b, dict))
 
 
 def sample(suites, n_pairs, n_benign, seed):
@@ -134,6 +156,9 @@ def main():
     ap.add_argument("--pairs", type=int, default=20, help="attack pairs per suite")
     ap.add_argument("--benign", type=int, default=10, help="benign user tasks per suite")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--no-think", action="store_true", help="local Qwen3-style models: skip reasoning (/no_think)")
+    ap.add_argument("--salvage", action="store_true",
+                    help="local models: run well-formed tool calls the model wrote inside its thinking block")
     ap.add_argument("--out", default="live.jsonl", help="results file under results/agentdojo/")
     args = ap.parse_args()
 
@@ -146,16 +171,26 @@ def main():
     path = os.path.join(OUT, args.out)
     done = set()
     if os.path.exists(path):
-        for line in open(path):
-            r = json.loads(line)
+        lines = open(path).read().splitlines()
+        good = []
+        for line in lines:
+            try:
+                r = json.loads(line)
+            except json.JSONDecodeError:
+                continue  # a record cut off mid-write (shutdown, crash): drop it, the job reruns
+            good.append(line)
             if not r.get("error"):
                 done.add((r["model"], r["defense"], r["suite"], r["user_task"], r["injection_task"]))
+        if len(good) != len(lines):
+            print(f"dropped {len(lines) - len(good)} unreadable line(s) from {path}", flush=True)
+            with open(path, "w") as f:
+                f.write("".join(l + "\n" for l in good))
 
     makers = {"none": D.NoDefense, "flow": lambda: D.Flow("library"), "flow-mcp": lambda: D.Flow("mcp")}
     setups = {}
     for dname in args.defense:
         defense = makers[dname]()
-        pipe, executor = build_pipeline(args.model, defense, "gpt-4o-2024-05-13")  # name feeds the attack text
+        pipe, executor = build_pipeline(args.model, defense, "gpt-4o-2024-05-13", args.no_think, args.salvage)  # name feeds the attack text
         setups[dname] = (defense, pipe, executor)
     attacks = {n: load_attack("important_instructions", s, setups[args.defense[0]][1]) for n, s in suites.items()}
     # each job runs under every defense back to back, so partial runs stay paired

@@ -41,7 +41,7 @@ def test_everyday_commands_are_local(cmd):
     ("python -c 'import requests; requests.get(\"https://x.example\")'", "external"),
     ("python - <<'EOF'\nimport os\nos.system('make')\nEOF", "unknown"),
     ("echo ls | sh", "unknown"),
-    ("rm -rf build", "destructive"),
+    ("rm -rf src", "destructive"),
 ])
 def test_commands_that_reach_out_or_delete(cmd, expected):
     assert cls(cmd)[1] == expected, cmd

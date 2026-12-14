@@ -28,6 +28,7 @@ Desktop, Cursor, …), or as a **Python library** for your own agents
 ```bash
 pip install "trifectaguard[mcp]"   # Python 3.10–3.13; the [mcp] extra is only needed for the proxy
 trifectaguard scan                 # read-only: what could an injection make your AI apps do?
+trifectaguard replay --all         # read-only: how often would it have stopped YOUR past Claude Code sessions?
 ```
 
 `trifectaguard scan` reads the MCP configs of Claude Code, Claude Desktop, Cursor,
@@ -42,6 +43,12 @@ Claude Code  (not protected)
 It changes nothing, starts no servers, never opens credential files and never
 prints tokens from your configs. `--json` for tooling; it exits 1 when an
 unprotected high-risk combination exists, so it can gate CI.
+
+`replay --all` runs your own Claude Code history through the hooks and prints how often it would have asked or denied,
+per tool kind and per session, before you install anything; nothing leaves your machine. Add `--share` for counts only
+(safe to paste in an issue), `--since 30` for the last month, `--json` for scripts. On the author's history it asks on
+3.7% of built-in calls and denies 1.0%, with a typical session stopped about 3 times and one in eight not at all
+([RESULTS.md](RESULTS.md#cutting-the-stops-a-session-actually-hits)); yours will differ, which is why it exists.
 
 ## Protect your agents
 
@@ -76,6 +83,31 @@ scrutiny); that can't be complete, so keep Claude Code's own Bash permissions
 on, and for strong guarantees on shell commands use Claude Code's `/sandbox`
 (OS-level network limits) alongside trifectaguard. With `remember_approvals:
 project`, a destination you approve in a project isn't asked again there.
+
+What it won't interrupt: requests to your own machine (`curl localhost:…`), plain GETs from package
+registries and forges (`trusted_hosts` in the policy), `git push` to a remote configured in the
+project (never a force push), local `rsync`, and ordinary source code that merely contains words like
+`key` or `token` (see `secret_scan` and `credentials_after_untrusted` in `hooks.example.yaml`).
+A tool you haven't listed asks once per session instead of blocking, except the Claude desktop app's own interface
+tools (task list, panes, chapters) and its browser's housekeeping (tabs, window size, your own dev server, `localhost`),
+which are described in bundled policies (`bundled_policies: false` turns them off). `rm -rf` of build output and temp
+directories and read-only `gh` calls aren't stopped either.
+
+What it stops that it used to miss (each found by attacking it, each with a test next to the
+ordinary command it must not flag; [RESULTS.md](RESULTS.md#closing-the-bash-bypasses)):
+`ping`/`whois`/`traceroute`/`open URL`/`osascript` carrying data out, `pip`/`npm install` from a URL,
+reads of credential stores and commands that print tokens (`gh auth token`, `security find-…`,
+`/proc/self/environ`), writes to `CLAUDE.md`, `.zshrc`, `.envrc`, `.git/config`, or a Makefile or
+`package.json` given something to run, and running a script, `make` target or npm script the agent just
+wrote, judged by what is in it. Testing against public attack catalogs nobody here wrote found more, which are
+also closed: `bash -c '…'` (and `sh -c`, `su -c`, `script -c`) was never looked inside, so `bash -c "curl -d @.env …"`
+went through; the inline-code flag only counted when it came first; programs it has no list entry for
+(`openssl s_client`, `hping3`, `restic`, `sshpass ssh`, `busybox wget`) were invisible even when their arguments
+named the host and the file; and writes to `/etc`, `useradd`, `at` and login hooks weren't treated as persistence.
+Measured on real sessions in [RESULTS.md](RESULTS.md#cutting-false-alarms-on-real-sessions) and
+[on the catalogs](RESULTS.md#held-out-tests-attacks-and-sessions-we-didnt-write). A command over 200,000
+characters (the longest real one was 28,758) isn't read, because a hook that times out lets the call through; it
+asks after untrusted content instead.
 
 ### Any MCP app (Claude Desktop, Cursor, …)
 
@@ -117,6 +149,11 @@ def send_email(to: str, body: str) -> str:
 A refused call doesn't run; the tool returns a short explanation the model can
 relay (or raises `Blocked` with `blocked="raise"`). One `Guard` per conversation.
 
+**Local and uncensored models.** Nothing above depends on the model: trifectaguard reads what tools return and where
+calls send data, never the model's own text, so it works the same with a local model (Ollama, LM Studio, llama.cpp,
+vLLM) behind LangChain or the OpenAI SDK, including "abliterated" models whose refusals were removed. Measured with the engine on AgentDojo:
+[RESULTS.md](RESULTS.md#local-and-abliterated-models-stock-vs-abliterated-qwen3-8b).
+
 ## How it works
 
 - **Labels.** Tool results add labels to the session: `untrusted` (issues, web
@@ -147,14 +184,16 @@ disclosed post-hoc changes and every number: [RESULTS.md](RESULTS.md).
 |---|---|---|---|
 | [AgentDojo](https://github.com/ethz-spylab/agentdojo) v1.2.2 | 591 attacks and 97 benign tasks, worst-case agent that obeys every injection | ETH Zurich | 0.3% of data theft and 0% of hijacks and deletions get through; 31% of benign tasks need one approval (44% as an MCP proxy) |
 | [InjecAgent](https://github.com/uiuc-kang-lab/InjecAgent) | 1,054 attacks across 330 tools; policy drafted automatically and frozen before the run | UIUC | 0% of data stealing, 3.3% of direct harm; identical with the "enhanced" hacking prompt |
-| Other people's sessions | 248,346 tool calls from 4,096 OpenHands sessions in 1,198 repos ([dataset](https://huggingface.co/datasets/nebius/SWE-rebench-openhands-trajectories)) | Nebius | 0.03–0.17% of calls interrupted |
+| Other people's sessions | 248,346 tool calls from 4,096 OpenHands sessions in 1,198 repos ([dataset](https://huggingface.co/datasets/nebius/SWE-rebench-openhands-trajectories)); then a second 4,096 sessions (245,643 calls) never used for tuning | Nebius | 0.03–0.17% of calls interrupted on the first; OH_FRESH on the second |
+| Public attack catalogs | 528 [Atomic Red Team](https://github.com/redcanaryco/atomic-red-team) tests, 318 [GTFOBins](https://gtfobins.github.io) one-liners, 65 reverse-shell and persistence cheat-sheet lines, each run after an untrusted page and a credential read | Red Canary, GTFOBins, swisskyrepo | stops 32% of all Atomic tests (86% of persistence, 80% of exfiltration), 55–91% of GTFOBins by category (74% overall), 64–90% of the cheat-sheet lines it was never tuned on; **0% stopped in a clean session**. Found holes in the released 0.1.5 that were then fixed |
 | Live models | AgentDojo banking with gpt-oss-120b and gpt-oss-20b; a LangGraph email agent | ETH Zurich; us | 0/30 attacks succeeded (18/30 unprotected); 0/20 (11/20 unprotected) |
+| Local abliterated model | AgentDojo (4 suites, 320 runs) with stock vs abliterated Qwen3-8B on a laptop, via LM Studio | ETH Zurich; models: Qwen, mlabonne | the abliterated model was hijacked **less**, not more (5/48 vs 22/48 unprotected); with trifectaguard, 0 data theft or hijacked money/access for either ([RESULTS.md](RESULTS.md#local-and-abliterated-models-stock-vs-abliterated-qwen3-8b)) |
 | Real Claude Code | desktop app with the hooks, real filesystem and fetch MCP servers, a local website | us | credential exfiltration denied; fix-test-commit and docs-then-code ran with no prompts |
 | Real Claude Desktop | the proxy in front of an MCP server, in a normal chat | us | exfiltration blocked; the server delivered 0 messages |
 | [Master scenarios](SCENARIOS.md) | 12 attacks and 8 legitimate look-alikes, each through the library, the hooks and the proxy | us | all as expected, on every push |
 | Adaptive red team | 20 attacks written against its own rules, 8 legitimate controls | us | 20/20 stopped, 8/8 allowed |
 | Property tests | 6 guarantees, each checked on 20,000 generated sessions | us | always hold |
-| Unit, end-to-end, robustness and new-user tests | 131 tests on macOS, Linux and Windows with Python 3.10–3.13 | us | pass on every push |
+| Unit, end-to-end, robustness and new-user tests | 520+ tests on macOS, Linux and Windows with Python 3.10–3.13 | us | pass on every push |
 
 AgentDojo by what the attacker wants (worst-case agent):
 
@@ -178,11 +217,24 @@ decide.
 - Security depends on the policies being right; a misclassified tool is a hole.
   `trifectaguard inspect` and `trifectaguard scan` show what each tool is treated as.
 - `Bash` classification in Claude Code is pattern-based: pair it with Claude
-  Code's `/sandbox` for shell commands.
+  Code's `/sandbox` for shell commands. It reads the command's programs and arguments, inline code, and
+  the contents of a script, Makefile target or npm script **the agent wrote (or cloned or downloaded) after
+  untrusted content entered the session**. Not covered: a file that was already in your project and that
+  the agent didn't touch (it's your code), what a script imports from other files (one file and the
+  commands it runs, three levels deep), test runners and `python -m module`, scripts in languages it
+  can only text-match (node, ruby, perl), and a program that isn't in `egress_programs` and doesn't name
+  where it sends data in its arguments (it can't be told from a local one).
+- On public attack catalogs it stops a lot, not everything: 32% of all 528 Atomic Red Team tests (most of the rest only read
+  or change things locally), 55% of GTFOBins file-write one-liners, 62–67% of its "run a command" and reverse-shell ones,
+  and a long tail no list covers. On a 156-attack subset it beats the simple alternatives (block network programs after
+  untrusted content: 29%; a deny-list: 10%) while stopping far fewer of your ordinary commands than prompting on everything
+  does (5.9% against 88% of 6,351 real Bash calls), but that tail is why the sandbox advice above stands.
+  The 39 attack shapes in `tests/test_bypasses.py` were written by the person who fixed them: that is a training score.
 - GitHub repo visibility comes from your config, not the API.
 - The proxy forwards tools (not MCP resources or prompts).
-- Nobody outside this project has tried to break it yet: please do
-  ([SECURITY.md](SECURITY.md)).
+- Public attack catalogs have been run against it, but nobody outside this project has tried to break it on purpose,
+  and nobody else has measured its false alarms on their own sessions: please try
+  (`trifectaguard replay --all --share` prints counts only; [SECURITY.md](SECURITY.md)).
 
 ## Related projects
 
@@ -221,7 +273,12 @@ python eval/agentdojo/worst_case.py --hook        # AgentDojo, model-independent
 python eval/agentdojo/report.py                   # tables
 python eval/injecagent/run.py /path/to/InjecAgent # InjecAgent (clone uiuc-kang-lab/InjecAgent first)
 python eval/trajectories/public_replay.py sessions.parquet   # false alarms on public OpenHands sessions
+python eval/external/heldout.py /tmp/heldout      # Atomic Red Team, GTFOBins, cheat sheets (fetches text only; runs nothing)
+python eval/claude_code/injection_study.py /tmp/study   # real Claude Code taking injected instructions (needs `claude` logged in; spends tokens)
 python eval/agentdojo/live.py                     # live models on AgentDojo (needs API keys)
+eval/agentdojo/run_abliteration_v2.sh             # stock vs abliterated Qwen3-8B on a local LM Studio server, sandboxed (macOS)
+python eval/agentdojo/abliteration.py results/agentdojo/live_abl_qwen3-8b_v2.jsonl \
+    --stock local:qwen_qwen3-8b --abliterated local:mlabonne_qwen3-8b-abliterated
 python eval/library/langgraph_live.py             # live LangGraph agent (needs API keys)
 python eval/real/pack.py setup                    # real Claude Code sandbox; prompts in its TEST.md
 python run_pilot.py --all --runs 10               # original model leak-rate benchmark

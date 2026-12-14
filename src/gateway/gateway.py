@@ -84,7 +84,7 @@ class Gateway:
         if cfg.detector:
             from .detector import make_detector
             detector = make_detector(cfg.detector.get("path", "detector-final"), chunked=True)
-        self.engine = FlowEngine(cfg.policies(), cfg.flows, detector, strict_links=cfg.strict_links)
+        self.engine = FlowEngine(cfg.policies(), cfg.flows, detector, **cfg.engine_options())
         self.pins = PinStore(cfg.state_dir / "pins.json")
         self.upstreams: dict[str, ClientSession] = {}
         self.routes: dict[str, tuple[str, str]] = {}

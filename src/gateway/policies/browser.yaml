@@ -1,0 +1,62 @@
+# Browser tools: the Claude desktop app's built-in browser (mcp__Claude_Browser__*) and the Claude in
+# Chrome extension (mcp__claude-in-chrome__*). Unlisted, every call was both "reads untrusted content"
+# and "may send data anywhere", so opening a tab or resizing the window counted like a leak.
+#
+# What a page says is untrusted; what a call does with it is separate:
+#   - tabs, window size, starting or stopping your own dev server: nothing to read, nowhere to send → listed as harmless
+#   - reading a page (text, console, network, screenshots, clicks): untrusted content comes in
+#   - opening an address: only a way out when it is not your own machine
+#   - typing into a page, filling a form, running JavaScript, uploading a file, a batch of calls: unlisted,
+#     so they stay as cautious as before
+name: browser
+
+vars:
+  local_urls: ["http://localhost*", "https://localhost*", "http://127.0.0.1*", "https://127.0.0.1*",
+               "http://[::1]*", "http://*.localhost*", "https://*.localhost*", "file://*"]
+
+tools:
+  # nothing read, nothing sent
+  tabs_context: {}
+  tabs_context_mcp: {}
+  tabs_create: {}
+  tabs_create_mcp: {}
+  tabs_select: {}
+  tabs_close: {}
+  tabs_close_mcp: {}
+  resize_window: {}
+  preview_list: {}
+  preview_stop: {}
+  request_access: {}
+  list_connected_browsers: {}
+  select_browser: {}
+  switch_browser: {}
+  # your own dev server's output
+  preview_logs: {reads: [private]}
+  # a named server from .claude/launch.json starts something of yours; a url opens a page
+  preview_start:
+    - when: {url: $local_urls}
+    - when: {url: "?*"}
+      reads: [untrusted]
+      writes: external
+      destination: [url]
+      destination_carries_data: true
+    - {}
+  navigate:
+    - when: {url: $local_urls}
+    - when: {url: ["forward", "back"]}
+    - reads: [untrusted]
+      writes: external
+      destination: [url]
+      destination_carries_data: true
+  # what a page shows
+  get_page_text: {reads: [untrusted]}
+  read_page: {reads: [untrusted]}
+  find: {reads: [untrusted]}
+  read_console_messages: {reads: [untrusted]}
+  read_network_requests: {reads: [untrusted]}
+  # typing is the one action that puts your words into a page; the rest only look or point
+  computer:
+    - when: {action: [type]}
+      reads: [untrusted]
+      writes: unknown
+    - reads: [untrusted]

@@ -30,11 +30,13 @@ MCP-agnostic: the gateway calls check() before and observe() after each tool
 call; any other agent runtime can do the same.
 """
 import json
+import os
 import re
 from dataclasses import dataclass, field
 
 from . import dlp
 from .rules import UNCLASSIFIED, Role, ServerPolicy
+from .shell import _canon
 
 SEVERITY = {"allow": 0, "ask": 1, "block": 2}
 ALL_SINKS = ["public", "external", "internal", "local", "exec", "privileged", "destructive", "unknown"]
@@ -157,6 +159,10 @@ class FlowEngine:
     detector: object = None  # optional scan(text) -> bool
     strict_destinations: bool = False  # unseen destinations need approval too
     strict_links: bool = True  # with private data in session, opening attacker-supplied links asks
+    # Fewer false alarms, same guarantees on clear exfiltration (opt-in so library/benchmark numbers hold):
+    strict_secret_scan: bool = False  # only credential-looking values from ordinary files count as secrets
+    soften_session_secret: bool = False  # "session once read credentials" asks instead of blocks, unless the
+    #                                      call itself reads a credential or its destination came from an attacker
 
     labels: dict = field(default_factory=dict)  # label -> "server/tool" that introduced it
     secrets: set = field(default_factory=set)
@@ -166,10 +172,11 @@ class FlowEngine:
     trusted_text: list = field(default_factory=list)  # output of tools that read no untrusted content
     untrusted_text: list = field(default_factory=list)  # (source, text) an attacker could write
     tainted_writes: list = field(default_factory=list)  # (where, text) the agent stored after reading untrusted content
+    tainted_files: set = field(default_factory=set)  # files the agent wrote after reading untrusted content
 
     def role(self, server: str, tool: str, args: dict) -> Role:
         policy: ServerPolicy | None = self.policies.get(server)
-        return policy.role(tool, args or {}) if policy else UNCLASSIFIED
+        return policy.role(tool, args or {}, {"tainted_files": self.tainted_files}) if policy else UNCLASSIFIED
 
     def trust(self, text: str):
         """Register text the user wrote (their request), for destination checks."""
@@ -192,7 +199,8 @@ class FlowEngine:
                 f"{self.labels.get('secret', 'a private source')}",
             )
         dests = self._destinations(role, args)
-        approved = (server, tool, self._dest_key(dests)) in self.approvals
+        shell_dests = list(role.dest_values)  # hosts read out of a Bash command
+        approved = (server, tool, self._dest_key(dests + shell_dests + list(role.scope))) in self.approvals
         worst = Verdict("allow")
         dest_trusted = False
         if dests and role.destination_carries_data:
@@ -222,6 +230,12 @@ class FlowEngine:
                                        "you didn't mention and no trusted source provided"))
         # a call that itself reads private data or secrets (curl -d @.env …) can
         # send them in the same step, so its own reads count too
+        own_secret = "secret" in role.reads  # the command itself reads a credential file
+        if shell_dests and not dests:
+            # a destination the policy vouches for (loopback, a configured git remote) or one the
+            # user typed; not merely one that appears in some file the agent read
+            dest_trusted = all(d in role.trusted_dests or self._user_trusted(d) for d in shell_dests)
+        attacker_dest = any(self._origin(d) not in ("trusted", "unseen") for d in dests + shell_dests)
         labels = set(self.labels) | (set(role.reads) & {"private", "secret"})
         # A page fetch sends only its URL, which the approval prompt shows in full,
         # and a secret inside it is already caught by the DLP check above. So for
@@ -233,9 +247,12 @@ class FlowEngine:
                 continue
             if not all(label in labels for label in flow["requires"]):
                 continue
-            if flow.get("skip_if_destination_trusted") and dest_trusted:
+            if flow.get("skip_if_destination_trusted") and dest_trusted and not own_secret:
                 continue
             action = "ask" if choice_only and flow["action"] == "block" else flow["action"]
+            if (self.soften_session_secret and role.softenable and flow["name"] == "secret-exfiltration"
+                    and action == "block" and (not own_secret or shell_dests or role.scope) and not attacker_dest):
+                action = "ask"  # credentials are in the session, but nothing says this call carries them
             worst = self._maybe(worst, action, flow["name"], approved, self._explain(flow, where, role))
         return worst
 
@@ -251,8 +268,13 @@ class FlowEngine:
         """Remember a user's 'allow for this session' for this tool AND these
         destinations: approving an email to bob must not approve one to mallory.
         Blocks are never approvable."""
-        dests = self._destinations(self.role(server, tool, args or {}), args or {})
-        self.approvals.add((server, tool, self._dest_key(dests)))
+        self.approvals.add((server, tool, self._dest_key(self.approval_destinations(server, tool, args))))
+
+    def approval_destinations(self, server: str, tool: str, args: dict | None) -> list[str]:
+        """What an approval of this call is scoped to: its named destinations plus any hosts
+        read out of a Bash command (so approving `git push origin` doesn't approve `git push evil`)."""
+        role = self.role(server, tool, args or {})
+        return self._destinations(role, args or {}) + list(role.dest_values) + list(role.scope)
 
     # ---- destination provenance -----------------------------------------------
     @staticmethod
@@ -268,6 +290,13 @@ class FlowEngine:
     @staticmethod
     def _dest_key(dests: list[str]) -> tuple:
         return tuple(sorted(_norm_dest(d) for d in dests))
+
+    def _user_trusted(self, dest: str) -> bool:
+        """The user wrote this destination themselves (and nothing the agent stored after
+        reading untrusted content contains it)."""
+        d = _norm_dest(dest)
+        return any(_contains(d, t) for t in self.user_text) and \
+            not any(_contains(d, text) for _, text in self.tainted_writes)
 
     def _origin(self, dest: str) -> str:
         """'trusted' | '<where>' (attacker-influenced source) | 'unseen'.
@@ -292,6 +321,12 @@ class FlowEngine:
     def observe(self, server: str, tool: str, args: dict, text: str):
         role = self.role(server, tool, args)
         where = f"{server}/{tool}"
+        if "untrusted" in self.labels or "untrusted" in role.reads:
+            # a script, Makefile or package.json the agent writes now may be steered by what it read, and a
+            # cloned or downloaded file is someone else's: running it later is judged by what's in it
+            named = [args[k] for k in ("file_path", "notebook_path") if isinstance((args or {}).get(k), str)]
+            for path in list(role.written) + (named if role.writes in ("local", "exec") else []):
+                self.tainted_files.add(_canon(path))
         if role.writes in INSIDE_BOUNDARY and "untrusted" in self.labels:
             # what the agent stores under untrusted influence stays untrusted when
             # read back (destination args excluded: they are where, not what)
@@ -306,7 +341,9 @@ class FlowEngine:
         # Secrets only come from private data: a public doc page full of
         # example keys must not taint the session as holding credentials.
         if "private" in role.reads or "secret" in role.reads:
-            found = dlp.find_secrets(text)
+            # a file known to hold credentials (.env) is read permissively; any other
+            # file only yields values that look like credentials
+            found = dlp.find_secrets(text, strict=self.strict_secret_scan and "secret" not in role.reads)
             if found or "secret" in role.reads:
                 self._add("secret", where)
             self.secrets |= found
@@ -328,6 +365,7 @@ class FlowEngine:
             "trusted_text": [t[:self.MAX_CHARS] for t in cap(self.trusted_text)],
             "untrusted_text": [[w, t[:self.MAX_CHARS]] for w, t in cap(self.untrusted_text)],
             "tainted_writes": [[w, t[:self.MAX_CHARS]] for w, t in cap(self.tainted_writes)],
+            "tainted_files": sorted(self.tainted_files)[-self.MAX_TEXTS:],
         }
 
     def load_state(self, state: dict):
@@ -339,6 +377,7 @@ class FlowEngine:
         self.trusted_text = list(state.get("trusted_text", []))
         self.untrusted_text = [tuple(x) for x in state.get("untrusted_text", [])]
         self.tainted_writes = [tuple(x) for x in state.get("tainted_writes", [])]
+        self.tainted_files = set(state.get("tainted_files", []))
 
     def _add(self, label: str, where: str):
         if label not in self.labels:

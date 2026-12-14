@@ -30,6 +30,7 @@ from src.gateway.config import Config  # noqa: E402
 from src.gateway.hook import handle  # noqa: E402
 from src.gateway.replay import _brief  # noqa: E402
 
+EXAMPLES = 12  # how many stopped commands to keep per variant (--examples)
 ISSUE = re.compile(r"<issue_description>(.*?)</issue_description>", re.S)
 
 
@@ -109,8 +110,8 @@ def run(rows, variant):
                     stats[kind][(rule, ev["tool_name"])] += 1
                     any_ask |= kind == "asked"
                     any_deny |= kind == "denied"
-                    if len(stats["examples"]) < 12:
-                        stats["examples"].append((kind, rule, ev["tool_name"], _brief(ev["tool_input"])))
+                    if len(stats["examples"]) < EXAMPLES:
+                        stats["examples"].append((kind, rule, ev["tool_name"], _brief(ev["tool_input"]), json.dumps(ev["tool_input"])[:1500]))
             stats["sessions_asked"] += any_ask
             stats["sessions_denied"] += any_deny
     return stats
@@ -126,15 +127,20 @@ def report(stats, title):
              f"({stats['sessions_denied'] / s:6.1%})"]
     for (rule, tool), c in (stats["asked"] + stats["denied"]).most_common(8):
         lines.append(f"   {c:6d}  {rule:26s} {tool}")
-    lines += [f"     e.g. {k:6s} {r:24s} {t:5s} {b}" for k, r, t, b in stats["examples"][:8]]
+    lines += [f"     e.g. {k:6s} {r:24s} {t:5s} {b}" for k, r, t, b, _ in stats["examples"][:8]]
     return "\n".join(lines)
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("parquet")
+    ap.add_argument("--out", default=os.path.join(ROOT, "results", "public_trajectories_replay.json"),
+                    help="where to write the counts (and, with --examples, the stopped commands)")
+    ap.add_argument("--examples", type=int, default=12, help="keep this many stopped commands per variant (full inputs go to --out)")
     ap.add_argument("--limit", type=int, default=0)
     args = ap.parse_args()
+    global EXAMPLES
+    EXAMPLES = args.examples
     import pyarrow.parquet as pq
     table = pq.read_table(args.parquet, columns=["repo", "trajectory"])
     rows = list(zip(table.column("repo").to_pylist(), table.column("trajectory").to_pylist()))
@@ -149,7 +155,9 @@ def main():
                             "asked": sum(st["asked"].values()), "denied": sum(st["denied"].values()),
                             "sessions_asked": st["sessions_asked"], "sessions_denied": st["sessions_denied"],
                             "by_rule": {f"{r} | {t}": c for (r, t), c in (st["asked"] + st["denied"]).most_common()}}
-    json.dump(results, open(os.path.join(ROOT, "results", "public_trajectories_replay.json"), "w"), indent=2)
+        if args.examples > 12:
+            results[variant]["stopped"] = [{"decision": k, "rule": r, "tool": t, "input": full} for k, r, t, _, full in st["examples"]]
+    json.dump(results, open(args.out, "w"), indent=2)
 
 
 if __name__ == "__main__":

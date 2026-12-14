@@ -57,11 +57,18 @@ class Role:
     conditional: bool = False  # the entry has several variants (role depends on args)
     destination: tuple = ()  # arg names naming where the data/action goes
     destination_carries_data: bool = False  # e.g. a URL that can encode data
+    dest_values: tuple = ()  # destinations found by parsing the call itself (hosts in a Bash command)
+    trusted_dests: tuple = ()  # the subset the policy vouches for (a configured git remote)
+    # An unclassified or Bash call whose text shows no way to smuggle data past the DLP check. With
+    # soften_session_secret such a call asks instead of blocking once the session has read credentials.
+    softenable: bool = False
+    written: tuple = ()  # files a Bash command writes, as far as its text shows
+    scope: tuple = ()  # files read to judge the call (scripts, Makefile targets): part of what an approval covers
 
 
 # A tool no policy mentions: its output could say anything and it could send
 # data anywhere, so assume the worst on both sides.
-UNCLASSIFIED = Role(frozenset({"untrusted"}), "unknown", "unclassified")
+UNCLASSIFIED = Role(frozenset({"untrusted"}), "unknown", "unclassified", softenable=True)
 
 
 class _Args(string.Formatter):
@@ -135,13 +142,14 @@ class ServerPolicy:
         default = UNCLASSIFIED
         if "unclassified" in doc:
             u = doc["unclassified"] or {}
-            default = Role(frozenset(u.get("reads", [])), u.get("writes"), "unclassified")
+            default = Role(frozenset(u.get("reads", [])), u.get("writes"), "unclassified", softenable=True)
         return cls(doc.get("name", default_name), doc.get("tools"), merged, default)
 
     def classified(self, tool: str) -> bool:
         return tool in self._exact or any(fnmatch.fnmatchcase(tool, p) for p, _ in self._globs)
 
-    def role(self, tool: str, args: dict) -> Role:
+    def role(self, tool: str, args: dict, context: dict | None = None) -> Role:
+        """context: session facts the Bash classifier may use (which files the agent wrote after untrusted content)."""
         variants, key = self._exact.get(tool), tool
         if variants is None:
             for pattern, vs in self._globs:
@@ -151,9 +159,11 @@ class ServerPolicy:
         if variants is None:
             return self.default
         if variants[0].get("classifier") == "shell":  # parse the command instead of matching its text
-            from .shell import classify
-            reads, writes = classify(str(args.get("command", "")), self.vars)
-            return Role(frozenset(reads), writes, f"{self.name}:{key}[shell]", True)
+            from .shell import analyze
+            a = analyze(str(args.get("command", "")), {**self.vars, **context} if context else self.vars)
+            return Role(frozenset(a.reads), a.writes, f"{self.name}:{key}[shell]", True,
+                        dest_values=tuple(a.hosts), trusted_dests=tuple(a.trusted), softenable=not a.carries,
+                        written=tuple(a.written), scope=tuple(a.scripts))
         for i, v in enumerate(variants):
             if self._holds(v.get("when"), args) and not self._holds(v.get("unless"), args, empty=False):
                 return Role(
@@ -167,7 +177,7 @@ class ServerPolicy:
         # every variant was conditional and none matched: fall back to the
         # conservative default rather than silently treating it as harmless
         d = self.default
-        return Role(d.reads, d.writes, f"{self.name}:{key}:no-variant", True)
+        return Role(d.reads, d.writes, f"{self.name}:{key}:no-variant", True, softenable=d.softenable)
 
     def _holds(self, cond: dict | None, args: dict, empty: bool = True) -> bool:
         if not cond:

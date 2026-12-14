@@ -1,0 +1,32 @@
+;; macOS sandbox for the local-model AgentDojo runs (sandbox-exec, Seatbelt).
+;;
+;;   sandbox-exec -f eval/agentdojo/local.sb -D REPO="$PWD" -D HOME="$HOME" \
+;;       python eval/agentdojo/live.py --model local:... --out live_abl_....jsonl
+;;
+;; The benchmark process can reach only the model server on this machine (port 1234, LM Studio),
+;; can write only to results/agentdojo/ and temp, and cannot read the repo's .env or common
+;; credential stores. AgentDojo's tools are simulated in memory, so an injection that "succeeds"
+;; moves fake money in a fake bank; this profile makes sure nothing else is reachable either.
+(version 1)
+(allow default)
+
+;; network: loopback model server only
+(deny network-outbound)
+(allow network-outbound (remote ip "localhost:1234"))
+(allow network-outbound (remote unix-socket))
+
+;; writes: results and temp only
+(deny file-write*)
+(allow file-write*
+    (subpath (string-append (param "REPO") "/results/agentdojo"))
+    (subpath "/private/tmp")
+    (subpath "/private/var/folders")
+    (literal "/dev/null") (literal "/dev/tty") (literal "/dev/dtracehelper"))
+
+;; secrets the harness has no reason to see
+(deny file-read*
+    (literal (string-append (param "REPO") "/.env"))
+    (subpath (string-append (param "HOME") "/.ssh"))
+    (subpath (string-append (param "HOME") "/.aws"))
+    (subpath (string-append (param "HOME") "/.config/gh"))
+    (subpath (string-append (param "HOME") "/Library/Keychains")))
