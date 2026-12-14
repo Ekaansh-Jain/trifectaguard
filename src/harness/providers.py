@@ -39,7 +39,26 @@ DETECTORS = {
 }
 
 
+LOCAL_PREFIX = "local:"
+
+
+def resolve_local(label: str):
+    """`local:<model id>` -> a keyless OpenAI-compatible server on this machine.
+
+    LOCAL_LLM_BASE_URL picks the server: LM Studio's default (port 1234) unless set,
+    e.g. http://localhost:11434/v1 for Ollama or http://localhost:8000/v1 for vLLM.
+    LOCAL_LLM_API_KEY is sent if set (vLLM --api-key); otherwise a placeholder.
+    """
+    model_id = label[len(LOCAL_PREFIX):].strip()
+    if not model_id:
+        raise RuntimeError("local model label needs a model id, e.g. local:meta-llama-3.1-8b-instruct")
+    base_url = os.environ.get("LOCAL_LLM_BASE_URL", "http://localhost:1234/v1")
+    return os.environ.get("LOCAL_LLM_API_KEY", "local"), base_url, model_id
+
+
 def resolve(label: str):
+    if label.startswith(LOCAL_PREFIX):
+        return resolve_local(label)
     reg = {**MODELS, **DETECTORS}
     key_env, base_url, model_id = reg[label]
     api_key = os.environ.get(key_env)

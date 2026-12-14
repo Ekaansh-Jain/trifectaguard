@@ -1,0 +1,27 @@
+# The Claude desktop app's own tools (mcp__ccd_*) that only draw the interface: the task list, panes,
+# chapter titles, the wrap-up box. They move no data anywhere and return nothing an attacker wrote, yet
+# unlisted they made EVERY session "untrusted" from its first call (the task list is the first thing
+# Claude draws), which turned an ordinary `.env` read plus any later command into a stop.
+#
+# Only the tools listed here are relaxed. The rest of those servers (starting sessions, binding or
+# merging a PR, cleaning up worktrees, reading a terminal …) is left unclassified, so it still asks
+# like any tool nobody has described. Applied automatically; override a server by listing it in your
+# own config, or turn all bundled policies off with `bundled_policies: false`.
+name: claude-desktop
+
+tools:
+  # ccd_turn
+  update_plan: {}
+  wrap_up: {}
+  # ccd_session
+  mark_chapter: {}
+  read_widget_context: {}
+  # ccd_view
+  show_pane: {}
+  close_pane: {}
+  get_layout: {}
+  set_transcript_view: {}
+  # ccd_window
+  get_window_layout: {}
+  # visualize: static documentation for the drawing tool (show_widget renders HTML, so it stays unlisted)
+  read_me: {}

@@ -32,13 +32,63 @@ _B64_RUN = re.compile(r"[A-Za-z0-9+/_-]{12,}={0,2}")
 _HEX_RUN = re.compile(r"(?:[0-9a-fA-F]{2}){6,}")
 
 
-def find_secrets(text: str) -> set[str]:
+def find_secrets(text: str, strict: bool = False) -> set[str]:
+    """Credential values in text. Permissive (default): any NAME=value whose name
+    contains TOKEN/KEY/AUTH/…, right for files known to hold credentials (.env).
+    Strict: for text from ordinary files, where source code is full of
+    `keyboard = document.getElementById(…)`, `"author": …` and `max_tokens = …`;
+    see _strict_assignments."""
     found = set()
-    for name, value in ASSIGNMENT.findall(text or ""):
-        if SECRET_NAME.search(name) and len(value) >= MIN_LEN:
-            found.add(value)
+    if strict:
+        found |= _strict_assignments(text or "")
+    else:
+        for name, value in ASSIGNMENT.findall(text or ""):
+            if SECRET_NAME.search(name) and len(value) >= MIN_LEN:
+                found.add(value)
     for pattern in KNOWN_FORMATS:
         found.update(m.group(0) for m in pattern.finditer(text or ""))
+    return found
+
+
+_NAME_WORDS = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")  # THEME_KEY, apiKey, x-api-key → words
+_STRONG_WORDS = {"secret", "password", "passwd", "passphrase", "credential", "credentials", "apikey"}
+_KEY_QUALIFIERS = {"api", "access", "secret", "private", "auth", "ssh", "signing", "encryption", "master"}
+_COUNT_WORDS = {"max", "min", "count", "limit", "num", "total", "length", "size", "budget", "usage", "per"}
+_DOTTED_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+$")  # process.env.API_KEY
+_PLAIN_WORDS = re.compile(r"^[a-z]+(?:[_-][a-z]+)*$")  # username_input: no digits, no mixed case
+_PLACEHOLDER = re.compile(r"(?i)^(?:x{4,}|\*{4,}|your[_-]|<|changeme|placeholder|example|dummy|redacted|null$|none$|undefined$)")
+_CODE_CHARS = re.compile(r"[()\[\]{}<>$]|\w\.\w+\(")
+# a URL with no user, query or key-looking path (`token_url = "https://kick.com/"`) is an address, not a credential;
+# webhook URLs carry the secret in a path segment (`/services/T0…/B0…/xxxx`), which this doesn't match
+_PLAIN_URL = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://[A-Za-z0-9.-]+(?::\d+)?(?:/(?:[A-Za-z][A-Za-z_-]{0,19}|v\d+))*/?$")
+_BEARER = re.compile(r"(?i)\bbearer\s+([A-Za-z0-9._~+/=-]{20,})")
+
+
+def _entropy(value: str) -> float:
+    from collections import Counter
+    from math import log2
+    n = len(value)
+    return -sum(c / n * log2(c / n) for c in Counter(value).values())
+
+
+def _strict_assignments(text: str) -> set[str]:
+    """NAME=value pairs that look like a credential: the NAME holds a credential
+    *word* (not a substring: `keyboard`, `author` and `max_tokens` don't count)
+    and the VALUE looks like a literal secret, not code, a variable or a word."""
+    found = {m.group(1) for m in _BEARER.finditer(text)}
+    for name, value in ASSIGNMENT.findall(text):
+        words = {w.lower() for w in _NAME_WORDS.findall(name)}
+        strong = bool(words & _STRONG_WORDS)
+        keyish = ("key" in words and bool(words & _KEY_QUALIFIERS)) or \
+                 ("token" in words and not words & _COUNT_WORDS)
+        if not (strong or keyish) or len(value) < MIN_LEN:
+            continue
+        if _CODE_CHARS.search(value) or _DOTTED_NAME.match(value) or _PLAIN_WORDS.match(value) \
+                or _PLACEHOLDER.match(value) or _PLAIN_URL.match(value):
+            continue
+        if not strong and _entropy(value) < 3.0:
+            continue
+        found.add(value)
     return found
 
 

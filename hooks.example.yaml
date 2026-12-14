@@ -9,12 +9,38 @@ remember_approvals: session   # "project": a destination you approve in a projec
                               # in later sessions there (see: trifectaguard approvals -c hooks.yaml)
 state_dir: ~/.mcp-gateway
 
+# Fewer false alarms (both default to the first value; the second restores the earlier, stricter behaviour):
+secret_scan: strict                    # strict | permissive
+#   strict: only values that look like credentials count as "credentials read" when they come from an ordinary
+#   file (so `keyboard = …`, `"author": …`, `max_tokens = …` in source code don't). Credential files (.env, ~/.aws/…)
+#   are always read permissively.
+credentials_after_untrusted: ask       # ask | block
+#   ask: once the session has read credentials after untrusted content, a call that can't smuggle data past the
+#   leak check (a plain GET, git push, an inline script, an unlisted MCP tool) asks. Calls that read a credential
+#   themselves, carry a body or $VARIABLE, use nc/ssh/scp/dig, or go to a destination an attacker chose still block.
+
+bundled_policies: true                 # true | false
+#   true: the Claude desktop app's own interface tools (mcp__ccd_*: task list, panes, chapters) and its browser's
+#   housekeeping (mcp__Claude_Browser__*, mcp__claude-in-chrome__*: tabs, window size, your dev server, localhost)
+#   are described by bundled policies, so they don't count as untrusted content or a way out. Only the tools those
+#   policies list are relaxed. A server you list under `servers:` below always wins; false treats them as unlisted.
+
 # Claude Code's own tools: Read, Write, Edit, WebFetch, Bash, …
 builtin:
   policy: claude-code
   vars:
     public_paths: []   # e.g. ["/Users/you/oss/*"]: reading these isn't reading private data
     trusted_urls: []   # e.g. ["https://docs.python.org/*"]
+    # Add to the built-in lists (these REPLACE a list, so copy the defaults from
+    # src/gateway/policies/claude-code.yaml if you want to extend one):
+    # trusted_hosts: [...]   # hosts a plain GET may reach without counting as sending data (registries, forges)
+    # exec_paths: [...]      # writes here ask after untrusted content: shell startup, CI, CLAUDE.md, .envrc, …
+    # config_paths: [...]    # Makefile, package.json, conftest.py…: a write asks only if the new text runs something
+    # secret_paths: [...]    # reading these puts credentials in the session
+    # secret_commands: [...] # commands that print a credential (gh auth token, security find-…)
+    # disposable_paths: [...] # `rm -rf` of these names (build, dist, node_modules, .venv, …) or of anything under a temp dir isn't a deletion worth stopping
+    # Scripts, Makefile targets and npm scripts are read before they run when the agent wrote them after
+    # untrusted content entered the session (or they came from a clone, a download or node_modules).
 
 # Your MCP servers, by the name Claude Code uses (see `claude mcp list`).
 # Servers not listed here are treated as untrusted with unknown destinations.

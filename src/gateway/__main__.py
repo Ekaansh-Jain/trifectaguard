@@ -8,7 +8,7 @@ CLI for the MCP flow-control gateway.
 
 Audit this machine (read-only; no config needed):
   python -m src.gateway scan [--json]
-  python -m src.gateway replay [TRANSCRIPT.jsonl …]   # how often would it have stepped in on past Claude Code sessions?
+  python -m src.gateway replay [--all] [--since DAYS] [--share] [--json]   # how often would it have stepped in on past Claude Code sessions?
 
 A server with no preset policy:
   python -m src.gateway draft-policy -c gateway.yaml [--server NAME]   # or: draft-policy -- npx -y some-server
@@ -192,6 +192,13 @@ def _main():
     rp = sub.add_parser("replay", help="run past Claude Code sessions through the hooks (read-only)")
     rp.add_argument("transcripts", nargs="*", help="session .jsonl files (default: this directory's sessions)")
     rp.add_argument("-c", "--config", help="hooks config (default: Claude Code built-in tools only)")
+    rp.add_argument("--all", action="store_true", help="every project's sessions under ~/.claude/projects")
+    rp.add_argument("--since", type=float, metavar="DAYS", help="only sessions touched in the last DAYS (with --all)")
+    rp.add_argument("--exclude", action="append", default=[], metavar="SESSION_ID",
+                    help="skip a session (repeatable); e.g. the one you are in now")
+    rp.add_argument("--json", action="store_true", help="machine-readable output")
+    rp.add_argument("--share", action="store_true",
+                    help="counts only (no commands, paths, project or server names): safe to paste in an issue")
     for name in ("run", "inspect", "repin", "hook", "hooks-snippet", "suggest", "approvals", "draft-policy"):
         p = sub.add_parser(name)
         p.add_argument("-c", "--config")
@@ -220,13 +227,20 @@ def _main():
         from .scan import main as scan_main
         sys.exit(scan_main(as_json=args.json))
     if args.cmd == "replay":
-        from .replay import default_transcripts, render, replay
-        paths = [Path(t) for t in args.transcripts] or default_transcripts(Path.cwd())
+        from .replay import all_transcripts, default_transcripts, render, replay, to_json, tty_progress
+        if args.transcripts:
+            paths = [Path(t) for t in args.transcripts]
+        elif args.all:
+            paths = all_transcripts(args.since, args.exclude)
+        else:
+            paths = default_transcripts(Path.cwd())
+        paths = [p for p in paths if p.stem not in set(args.exclude)]
         if not paths:
-            sys.exit("no Claude Code sessions found for this directory; pass transcript paths "
-                     "(~/.claude/projects/<project>/*.jsonl)")
+            sys.exit("no Claude Code sessions found" + ("" if args.all or args.transcripts else " for this directory")
+                     + "; try --all, or pass transcript paths (~/.claude/projects/<project>/*.jsonl)")
         cfg = Config.load_checked(args.config) if args.config else Config(servers={}, builtin={"policy": "claude-code"})
-        print(render(replay(paths, cfg)))
+        stats = replay(paths, cfg, progress=tty_progress)
+        print(to_json(stats, args.share) if args.json else render(stats, share=args.share))
         return
 
     if args.cmd in ("hook", "hooks-snippet"):

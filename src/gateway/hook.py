@@ -26,6 +26,7 @@ import re
 import sys
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 
 from .config import Config
 from .engine import FlowEngine, plain_text
@@ -69,6 +70,38 @@ def split_tool(tool_name: str) -> tuple[str, str]:
 
 def response_text(resp) -> str:
     return plain_text(resp)
+
+
+def git_remotes(cwd: str) -> dict:
+    """{remote name: host} from the project's .git/config, so `git push origin` is known to go
+    where the project already pushes. Read from the file, never by running git."""
+    if not cwd:
+        return {}
+    try:
+        start = Path(cwd).resolve()
+        for d in [start, *list(start.parents)[:8]]:
+            cfg = d / ".git" / "config"
+            if cfg.is_file():
+                text = cfg.read_text(encoding="utf-8", errors="replace")
+                break
+        else:
+            return {}
+    except OSError:
+        return {}
+    remotes, name = {}, None
+    for line in text.splitlines():
+        line = line.strip()
+        m = re.match(r'\[remote "([^"]+)"\]', line)
+        if m:
+            name = m.group(1)
+        elif line.startswith("["):
+            name = None
+        elif name and re.match(r"url\s*=", line):
+            url = line.split("=", 1)[1].strip()
+            h = re.match(r"^[a-z][a-z0-9+.-]*://(?:[^@/]*@)?([^/:]+)", url, re.I) or re.match(r"^[^@\s]+@([^:/\s]+):", url)
+            if h:
+                remotes[name] = h.group(1).lower()
+    return remotes
 
 
 class ProjectApprovals:
@@ -122,8 +155,9 @@ class Session:
         _lock(self.lock)
         policies = self.cfg.policies()
         policies[BUILTIN] = self.cfg.builtin_policy()
-        self.engine = FlowEngine(policies, self.cfg.flows, strict_destinations=True,
-                                 strict_links=self.cfg.strict_links)
+        policies[BUILTIN].vars = {**policies[BUILTIN].vars, "git_remotes": git_remotes(self.project),
+                                              "cwd": self.project}
+        self.engine = FlowEngine(policies, self.cfg.flows, strict_destinations=True, **self.cfg.engine_options())
         self.pending = {}
         if self.path.exists():
             try:
@@ -215,10 +249,12 @@ def handle(cfg: Config, data: dict) -> dict | None:
                 # it ran, so the user said yes: don't ask again for this destination
                 # (sinks without a destination are approved one call at a time)
                 a_server, a_tool, a_args = asked
-                dests = s.engine._destinations(s.engine.role(a_server, a_tool, a_args), a_args)
-                if dests:
+                dests = s.engine.approval_destinations(a_server, a_tool, a_args)
+                # a tool nothing classifies has no destination to scope by: remember it per tool
+                unclassified = s.engine.role(a_server, a_tool, a_args).rule == "unclassified"
+                if dests or unclassified:
                     s.engine.approve(None, a_server, a_tool, a_args)
-                    if cfg.remember_approvals == "project" and data.get("cwd"):
+                    if dests and cfg.remember_approvals == "project" and data.get("cwd"):
                         ProjectApprovals(cfg).add(data["cwd"], (a_server, a_tool, s.engine._dest_key(dests)))
                 audit(cfg, "approved", server=a_server, tool=a_tool, session=data.get("session_id"))
             s.engine.observe(server, tool, args, response_text(data.get("tool_response")))

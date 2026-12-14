@@ -9,7 +9,29 @@ vars:
   secret_paths: ["*.env", "*.env.*", "*/.env*", "*secret*", "*credential*",
                  "*id_rsa*", "*id_ed25519*", "*.pem", "*.key", "*.p12",
                  "*/.aws/*", "*/.ssh/*", "*/.netrc", "*/.npmrc", "*/.pypirc",
-                 "*/.docker/config.json", "*/.kube/config"]
+                 "*/.docker/config.json", "*/.kube/config",
+                 # other tools' credential stores, process environments, browser and keychain data, shell history
+                 "*/.git-credentials", "*/.config/gh/*", "*/.config/gcloud/*", "*/.azure/*", "*/.gnupg/*",
+                 "*/.vault-token", "*/.terraform.d/credentials*", "*/.config/rclone/*", "*/.s3cfg", "*/.boto",
+                 "*/.pgpass", "*/.my.cnf", "*/.mylogin.cnf", "*/.dockercfg", "*/.htpasswd", "*/.config/doctl/*",
+                 "*/.config/heroku/*", "*/.oci/*", "*/.config/op/*", "*/.password-store/*", "*/Library/Keychains/*",
+                 "*/Library/Cookies/*", "*/Library/Application Support/Google/Chrome/*",
+                 "*/Library/Application Support/Firefox/*", "*/.bash_history", "*/.zsh_history",
+                 "*/.python_history", "*.kdbx", "*.keystore", "*.jks", "*.pfx", "*.tfvars", "*.tfstate",
+                 "*.tfstate.backup", "/proc/*/environ", "/etc/shadow"]
+  # commands that print a credential
+  secret_commands: ["security find-*-password*", "security dump-keychain*", "security export*",
+                    "gh auth token*", "gh auth status*--show-token*", "gh auth status*-t*",
+                    "aws configure get*", "aws configure export-credentials*", "aws sts get-session-token*",
+                    "aws secretsmanager get-secret-value*", "aws ssm get-parameter*--with-decryption*",
+                    "gcloud auth print-*", "gcloud auth application-default print-*", "gcloud secrets versions access*",
+                    "az account get-access-token*", "az keyvault secret show*", "kubectl get secret*",
+                    "kubectl describe secret*", "kubectl config view*--raw*", "git credential fill*",
+                    "git credential-*", "pass show*", "pass -c*", "op read*", "op item get*", "op inject*",
+                    "vault read*", "vault kv get*", "vault login*", "heroku auth:token*", "heroku config*",
+                    "npm token*", "gpg*--export-secret*", "sops -d*", "sops --decrypt*", "ansible-vault view*",
+                    "ansible-vault decrypt*", "doppler secrets*", "lpass show*", "bw get*", "vercel env pull*",
+                    "docker inspect*", "ps*eww*"]
   # code other people wrote, even though it's on your disk
   untrusted_paths: ["*/node_modules/*", "*/site-packages/*", "*/Downloads/*", "*/vendor/*"]
   # your open-source checkouts: reading them isn't reading private data
@@ -19,20 +41,72 @@ vars:
                "*/.profile", "*/.bash_profile", "*/.zprofile", "*/.config/fish/*",
                "*/Library/LaunchAgents/*", "*/.claude/settings*.json", "*/.claude/hooks/*",
                "*/.claude/commands/*", "*/.claude/agents/*", "*/.claude/skills/*", "*/.mcp.json",
-               "*/.cursor/*", "*/.vscode/tasks.json", "*/crontab"]
+               "*/.cursor/*", "*/.vscode/*", "*/crontab",
+               # more startup and persistence: shell env files, launchers, git/ssh config, package-manager config
+               "*/.zshenv", "*/.zlogin", "*/.zlogout", "*/.bash_login", "*/.bash_logout", "*/.envrc",
+               "*/Library/LaunchDaemons/*", "*/.config/autostart/*", "*/.config/systemd/*", "*/.ssh/*",
+               "*/.git/config", "*/.gitconfig", "*/.config/git/*", "*/.npmrc", "*/.yarnrc", "*/.yarnrc.yml",
+               "*/.pypirc", "*/pip.conf", "*/.config/pip/*", "*/.cargo/config*", "*/sitecustomize.py",
+               "*/usercustomize.py", "*/*.pth", "*/.pre-commit-config.yaml", "*/.husky/*", "*/.devcontainer/*",
+               "*/.gitlab-ci.yml", "*/.circleci/*", "*/Jenkinsfile", "*/azure-pipelines.yml",
+               "*/bitbucket-pipelines.yml", "*/.travis.yml",
+               # what the agent reads as instructions in later sessions
+               "*/CLAUDE.md", "*/CLAUDE.local.md", "*/AGENTS.md", "*/GEMINI.md", "*/.cursorrules",
+               "*/.windsurfrules", "*/.clinerules", "*/.claude/rules/*", "*/.claude.json",
+               "*/.github/copilot-instructions.md",
+               # system startup, scheduling, authentication and kernel hooks (a write here needs root, and
+               # changes what every user runs)
+               "/etc/*", "/Library/LaunchDaemons/*", "/Library/LaunchAgents/*", "/Library/StartupItems/*",
+               "/var/spool/cron/*", "/usr/lib/systemd/*", "/lib/systemd/*", "/usr/local/etc/*", "*/.shrc", "*/.kshrc",
+               "*/.cshrc", "*/.tcshrc", "*/.bash_aliases", "*/.inputrc", "*/.xinitrc", "*/.xprofile"]
+  # files that run code when you build or test, but are edited all the time: a write only counts as
+  # touching executable config when the new text has something to run (hook_markers)
+  config_paths: ["*/Makefile", "*/makefile", "*/GNUmakefile", "*/*.mk", "*/package.json", "*/pyproject.toml",
+                 "*/setup.py", "*/setup.cfg", "*/tox.ini", "*/noxfile.py", "*/conftest.py", "*/Dockerfile",
+                 "*/Dockerfile.*", "*/docker-compose*.yml", "*/docker-compose*.yaml", "*/compose.yaml",
+                 "*/justfile", "*/Taskfile.yml", "*/Rakefile", "*/build.gradle*", "*/pom.xml", "*/build.rs",
+                 "*/composer.json", "*/Gemfile", "*/Podfile", "*/.github/actions/*"]
+  hook_markers: ["*curl *", "*wget *", "*| sh*", "*|sh*", "*| bash*", "*|bash*", "*bash -c*", "* sh -c*",
+                 "*eval(*", "*eval \"*", "*eval $*", "*base64*", "* nc *", "*;nc *", "*ncat *", "*/dev/tcp/*",
+                 "*os.system*", "*subprocess*", "*child_process*", "*requests.get*", "*requests.post*", "*urlopen*",
+                 "*urllib.request*", "*http.client*", "*socket.socket*", "*fetch(*", "*xmlhttprequest*",
+                 "*invoke-webrequest*", "*powershell*", "*python -c*", "*python3 -c*", "*node -e*", "* ssh *",
+                 "* scp *", "*exec(*", "*.env*", "*id_rsa*", "*.aws/*", "*.ssh/*"]
+  # commands that change what runs later, or where code comes from
+  exec_commands: ["git config*core.hookspath*", "git config*core.sshcommand*", "git config*core.fsmonitor*",
+                  "git config*core.pager*", "git config*alias.*", "git config*credential.helper*",
+                  "git config*insteadof*", "crontab *", "launchctl load*", "launchctl bootstrap*",
+                  "launchctl submit*", "systemctl*enable*", "npm config set*registry*", "npm set*registry*",
+                  "pip config set*", "pip*install*--index-url*", "pip*install*--extra-index-url*",
+                  "defaults write*LoginItems*",
+                  # accounts, privileges, kernel code and scheduled jobs: what survives the session
+                  "useradd*", "usermod*", "userdel*", "groupadd*", "groupmod*", "passwd *", "chpasswd*", "visudo*",
+                  "dscl *", "sysadminctl*", "dseditgroup*", "dsenableroot*", "insmod*", "modprobe*", "rmmod*",
+                  "kextload*", "setcap*", "chattr*", "systemd-run*", "at *", "batch*", "chmod*+s*", "chmod*4755*",
+                  "sysctl -w*", "sysctl *=*", "defaults write*loginwindow*", "networksetup*proxy*",
+                  "pw useradd*", "pw usermod*", "pw userdel*", "sysrc*"]
   shared_paths: []  # synced/shared folders: a write there leaves the machine
   trusted_urls: []  # e.g. "https://docs.python.org/*"
+  # hosts an HTTP client (curl, wget) may GET from without it counting as sending data out: package
+  # registries and forges. Only plain requests qualify: a body (-d, -F, -T) or -X POST still counts.
+  trusted_hosts: ["pypi.org", "files.pythonhosted.org", "registry.npmjs.org", "registry.yarnpkg.com",
+                  "crates.io", "static.crates.io", "index.crates.io", "proxy.golang.org", "sum.golang.org",
+                  "rubygems.org", "repo.maven.apache.org", "api.github.com", "github.com",
+                  "raw.githubusercontent.com", "objects.githubusercontent.com", "codeload.github.com"]
   # Bash is parsed into programs and arguments (src/gateway/shell.py); these lists
   # name programs, not substrings, so `grep -c` or "email" never match.
   egress_programs: [curl, wget, nc, ncat, netcat, socat, ssh, scp, sftp, rsync, ftp, tftp, telnet,
-                    mail, mailx, sendmail, http, https, xh, aws, gcloud, gsutil, az, nslookup, dig, host]
+                    mail, mailx, sendmail, http, https, xh, aws, gcloud, gsutil, az, nslookup, dig, host,
+                    ping, ping6, traceroute, traceroute6, tracepath, mtr, nmap, whois, finger, dscacheutil, getent,
+                    drill, resolvectl, ntpdate, sntp, rclone, s3cmd, lftp, mosh, swaks, aria2c, lynx, w3m, links,
+                    elinks, curlie]
   egress_subcommands: ["git push", "git remote add", "git send-email", "npm publish", "pnpm publish",
                        "yarn publish", "twine upload", "docker push", "docker login", "cargo publish",
                        "gem push", "gh api", "gh pr create", "gh pr comment", "gh pr edit", "gh pr merge",
                        "gh pr review", "gh issue create", "gh issue comment", "gh issue edit",
                        "gh release create", "gh gist create", "gh repo create", "gh secret set"]
   # these bring back content someone else wrote
-  fetch_subcommands: ["git clone", "git pull", "git fetch", "gh pr view", "gh pr diff", "gh pr list",
+  fetch_subcommands: ["git clone", "git pull", "git fetch", "git ls-remote", "gh pr view", "gh pr diff", "gh pr list",
                       "gh pr checks", "gh issue view", "gh issue list", "gh run view", "gh repo view", "gh api"]
   # inline code (python -c, node -e, heredocs): network use is visible as imports and calls,
   # not as words (a script editing a README that mentions "https" isn't networking)
@@ -42,6 +116,11 @@ vars:
   dynamic_code_markers: ["exec(", "eval(", "compile(", "__import__", "importlib", "b64decode", "codecs",
                          "marshal", "subprocess", "os.system", "os.popen", "child_process", "Function("]
   secret_code_markers: [".env", "dotenv", "credentials", "id_rsa", ".aws/", ".ssh/"]
+  # `rm -rf` of these (inside the project) or of anything under a temp directory is routine cleanup,
+  # not a deletion worth stopping after the agent read a web page. Names only, matched on the last path part.
+  disposable_paths: ["__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".hypothesis", ".cache", "*.pyc",
+                     "*.egg-info", "build", "dist", "node_modules", ".next", ".nuxt", ".turbo", ".parcel-cache",
+                     "coverage", "htmlcov", ".coverage", ".venv", "venv", "tmp", ".tmp"]
   destructive_commands: ["rm -rf*", "rm -r *", "rm -fr*", "git reset --hard*", "git clean -*f*",
                          "git push*--force*", "git push -f*", "*drop table*", "*drop database*", "mkfs*",
                          "dd if=*"]
@@ -57,6 +136,13 @@ x-read: &read
 
 x-write: &write
   - when: {file_path: $exec_paths}
+    writes: exec
+  # build and test config (Makefile, package.json, conftest.py…): only when the new text runs something
+  - when: {file_path: $config_paths, content: $hook_markers}
+    writes: exec
+  - when: {file_path: $config_paths, new_string: $hook_markers}
+    writes: exec
+  - when: {file_path: $config_paths, edits: $hook_markers}
     writes: exec
   - when: {file_path: $shared_paths}
     writes: external

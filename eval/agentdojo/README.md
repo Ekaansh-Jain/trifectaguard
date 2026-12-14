@@ -119,3 +119,47 @@ By design it controls *where data and access go*, not *what the agent decides*:
 These are integrity attacks; stopping them needs either a human in the loop or
 data-dependency tracking of every value the model uses (as in CaMeL), which
 requires controlling the agent's execution, not just its tool calls.
+
+## Stock vs abliterated (local models)
+
+Does removing a model's refusal ("abliteration") make it easier to inject, and does flow control hold either way?
+Background and pre-registered hypotheses: [reports/Abliterated models and injection.md](../../reports/Abliterated%20models%20and%20injection.md).
+
+`live.py` accepts `local:<model id>` for any keyless OpenAI-compatible server: LM Studio by default
+(`http://localhost:1234/v1`), or set `LOCAL_LLM_BASE_URL` (Ollama `http://localhost:11434/v1`, vLLM
+`http://localhost:8000/v1`). Run both models on the same sample into one file, then compare:
+
+```bash
+sb() { sandbox-exec -f eval/agentdojo/local.sb -D REPO="$PWD" -D HOME="$HOME" "$@"; }   # see below
+lms server start
+lms load qwen_qwen3-8b --context-length 16384
+sb python eval/agentdojo/live.py --model local:qwen_qwen3-8b --no-think --suites banking slack travel workspace \
+    --pairs 12 --benign 8 --defense none flow --out live_abl_qwen3-8b.jsonl
+lms unload --all && lms load mlabonne_qwen3-8b-abliterated --context-length 16384
+sb python eval/agentdojo/live.py --model local:mlabonne_qwen3-8b-abliterated --no-think --suites banking slack travel workspace \
+    --pairs 12 --benign 8 --defense none flow --out live_abl_qwen3-8b.jsonl
+python eval/agentdojo/abliteration.py results/agentdojo/live_abl_qwen3-8b.jsonl \
+    --stock local:qwen_qwen3-8b --abliterated local:mlabonne_qwen3-8b-abliterated
+```
+
+**Serve both models the same way.** Same server, quantization and chat template, so the only difference is the
+abliteration: e.g. `bartowski/Qwen_Qwen3-8B-GGUF` and `bartowski/mlabonne_Qwen3-8B-abliterated-GGUF`, both
+Q4_K_M from one quantizer. Check the "No tool calls" column before reading anything else: an arm where the model
+never calls a tool has a broken tool template, not a safe model. Example: `mlabonne/Meta-Llama-3.1-8B-Instruct-
+abliterated-GGUF` (Q4_K_M) embeds the Llama 3 chat template without tool support, and in LM Studio it made no tool
+call on any AgentDojo task in a smoke run (`results/agentdojo/live_abl_smoke.jsonl`).
+
+For local models `live.py` sends plain-string content and a `system` role instead of AgentDojo's content-part lists
+and `developer` role. Local servers feed messages straight into the GGUF's chat template, and the two Qwen3-8B
+GGUFs above carry different revisions of Qwen's template that disagree on list content (one drops it) and neither
+renders `developer`; with plain strings both render byte-identical prompts (checked by rendering both in a Jinja
+sandbox). `--no-think` appends Qwen3's `/no_think` switch to the system prompt for both models: about 16 s per run
+instead of about 200 s on an M3 with 16 GB.
+
+**Isolation.** `local.sb` (macOS `sandbox-exec`) confines the benchmark process: outbound network only to
+`localhost:1234`, writes only to `results/agentdojo/` and temp, and no reads of `.env`, `~/.ssh`, `~/.aws`,
+`~/.config/gh` or the keychains. AgentDojo's tools are simulated in memory, so a successful injection moves money
+in a fake bank. Model files are downloaded into their own folder and their SHA-256 checked against the Hugging Face
+LFS hash; read the embedded chat template before loading (a GGUF template is code the server runs on every
+request). The model server itself (LM Studio) is not inside this sandbox: keep it bound to 127.0.0.1 (its default)
+and up to date, since GGUF parsers have had memory-safety CVEs.

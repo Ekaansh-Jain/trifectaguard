@@ -20,7 +20,7 @@ jobs:
       - name: Install
         run: python -m pip install ".[mcp]" pytest hypothesis
       - name: Unit, end-to-end, property and robustness tests
-        run: python -m pytest -q --junitxml=junit.xml tests/test_flow_engine.py tests/test_gateway_e2e.py tests/test_hook.py tests/test_guard.py tests/test_scan.py tests/test_properties.py tests/test_shell.py tests/test_robustness.py tests/test_new_user.py
+        run: python -m pytest -q --junitxml=junit.xml tests/test_flow_engine.py tests/test_gateway_e2e.py tests/test_hook.py tests/test_guard.py tests/test_scan.py tests/test_properties.py tests/test_shell.py tests/test_robustness.py tests/test_new_user.py tests/test_bypasses.py tests/test_false_positives.py tests/test_replay.py tests/test_fewer_stops.py tests/test_heldout.py tests/test_injection_study.py tests/test_abliteration.py
       - name: Publish failing tests as annotations (readable without logging in)
         if: failure()
         shell: python
@@ -40,3 +40,5 @@ jobs:
       - name: The installed command works
         run: trifectaguard scan --json
         continue-on-error: true  # exits 1 when the runner's own setup is exposed; that's fine here
+      - name: A new user's first run (scan, replay, hooks installed and fired) from the installed package
+        run: python scripts/check_install.py
