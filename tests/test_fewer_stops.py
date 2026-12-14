@@ -4,6 +4,7 @@ routine cleanup, loops over written-out words, read-only `gh`, `node -e` syntax 
 that say where they connect. Every relaxation sits next to the neighbour that must still be stopped.
 Also the shell-parsing holes found on the way (a command after `$(…);` or a `case` label)."""
 import os
+import re
 
 import pytest
 
@@ -124,6 +125,27 @@ def test_cleaning_up_scratch_and_build_output_is_not_a_deletion_worth_stopping(c
 ])
 def test_deleting_anything_else_still_counts(cmd):
     assert analyze(cmd, V).writes == "destructive"
+
+
+def _windows_313_isabs(path):
+    # Python 3.13+ on Windows: only C:\\… , C:/… and UNC paths are absolute; "/tmp" is not
+    return bool(re.match(r"^[A-Za-z]:[\\/]|^[\\/]{2}", str(path)))
+
+
+@pytest.mark.parametrize("cmd,disposable", [
+    ("rm -rf /tmp/work/out", True), ("rm -rf /tmp/x/*", True), ("rm -rf build/*", True),
+    ("rm -rf /tmp", False), ("rm -rf /tmp/*", False), ("rm -rf /Users/me/other/dist", False), ("rm -rf /", False),
+])
+def test_deletions_are_judged_the_same_where_slash_paths_are_not_absolute(monkeypatch, cmd, disposable):
+    # with Python 3.13's isabs, `rm -rf /tmp` read as deleting a disposable folder called "tmp" in the project
+    monkeypatch.setattr(os.path, "isabs", _windows_313_isabs)
+    assert (analyze(cmd, V).writes is None) == disposable, cmd
+
+
+def test_inside_a_folder_with_either_separator():
+    from src.gateway.shell import _under
+    assert _under("C:\\p\\tool\\setup.py", "C:\\p\\tool") and _under("/p/tool/setup.py", "/p/tool/")
+    assert not _under("C:\\p\\toolbox\\x", "C:\\p\\tool") and not _under("/p/tool", "/p/tool")
 
 
 # ---- loops over words that are written out ---------------------------------------------------------------------------
