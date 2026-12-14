@@ -433,7 +433,7 @@ def _pathlike(arg: str) -> bool:
 
 def _path_matches(path: str, globs) -> bool:
     """A file path (relative, ~/…, $HOME/…, absolute) against policy globs, with or without a directory."""
-    p = path.lower()
+    p = path.lower().replace("\\", "/")  # policy globs use "/"; Windows paths use "\\"
     p = p[2:] if p.startswith("./") else p
     return any(fnmatch.fnmatchcase(p, g.lower()) or fnmatch.fnmatchcase("/" + p, g.lower()) for g in globs)
 
@@ -458,9 +458,21 @@ def _fold(base: Analysis, inner: Analysis | None) -> Analysis:
                     base.carries or inner.carries, base.written + inner.written, base.scripts + inner.scripts)
 
 
+def _is_abs(path: str) -> bool:
+    """Absolute as a shell sees it. Since Python 3.13, os.path.isabs("/tmp") is False on Windows (no drive), but in
+    a Bash command `/tmp` is still the root's tmp, not a relative folder called tmp."""
+    return path.startswith(("/", "\\")) or os.path.isabs(path)
+
+
+def _under(path: str, root: str) -> bool:
+    """path strictly inside root, with either separator (Windows paths use "\\", commands and globs "/")."""
+    root = root.rstrip("/\\")
+    return path.startswith(root + "/") or path.startswith(root + "\\")
+
+
 def _temp_roots() -> list[str]:
     roots = {"/tmp", "/private/tmp", "/var/folders", "/private/var/folders", tempfile.gettempdir(), os.environ.get("TMPDIR", "")}
-    return sorted({_canon(r) for r in roots if r and os.path.isabs(r)})
+    return sorted({_canon(r) for r in roots if r and _is_abs(r)})
 
 
 def _expand(text: str, assigns: dict) -> str | None:
@@ -490,12 +502,12 @@ def _disposable(args: list[str], v: dict, assigns: dict) -> bool:
         if any(re.search(r"[*?\[]", x) for x in parts):
             return False
         path = "/".join(parts)
-        if os.path.isabs(path):
+        if _is_abs(path):
             real = _canon(path)
-            if any(real.startswith(r + os.sep) for r in _temp_roots()):
+            if any(_under(real, r) for r in _temp_roots()):
                 continue  # strictly inside a temp directory (not the directory itself)
             cwd = v.get("cwd") or ""
-            if not (cwd and real.startswith(_canon(cwd) + os.sep)):
+            if not (cwd and _under(real, _canon(cwd))):
                 return False  # outside the project and not temp
         if parts[-1].lower() and any(fnmatch.fnmatchcase(parts[-1].lower(), n) for n in names):
             continue
@@ -509,7 +521,7 @@ def _resolve(path: str, v: dict) -> str | None:
     if not path or re.search(r"[$`*?\[\]{}\\\x00]", path):
         return None
     path = os.path.expanduser(path)
-    if os.path.isabs(path):
+    if _is_abs(path):
         return path
     cwd = v.get("cwd") or ""
     return os.path.join(cwd, path) if cwd else None
@@ -544,7 +556,7 @@ def _worth_reading(path: str, v: dict) -> bool:
     if not full:
         return False
     real = _canon(full)
-    return any(real == t or real.startswith(t.rstrip("/") + "/") for t in v["tainted_files"]) \
+    return any(real == t or _under(real, t) for t in v["tainted_files"]) \
         or _path_matches(full, v.get("untrusted_paths", []))
 
 
@@ -740,7 +752,8 @@ def _make_recipes(args: list[str], v: dict) -> str | None:
             i += 1
     text = None
     for name in ([makefile] if makefile else ["Makefile", "makefile", "GNUmakefile"]):
-        path = os.path.join(directory, name)
+        # joined with "/" as the command would: os.path.join gives `.\Makefile` on Windows, which reads as an escape
+        path = f"{directory.rstrip('/')}/{name}" if directory and not _is_abs(name) else name
         text = _read_file(path, v) if _worth_reading(path, v) else None
         if text is not None:
             break

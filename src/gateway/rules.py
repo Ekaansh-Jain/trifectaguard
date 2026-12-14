@@ -84,9 +84,11 @@ _FMT = _Args()
 def _glob_any(value, patterns) -> bool:
     values = value if isinstance(value, (list, tuple)) else [value]
     # an absent/empty argument matches the pattern "" (e.g. no participants)
-    values = ["" if v is None else v for v in values] or [""]
+    values = ["" if v is None else str(v) for v in values] or [""]
+    # policy globs are written with "/": a Windows path (C:\Users\me\.ssh\id_rsa) must match them too
+    values += [v.replace("\\", "/") for v in values if "\\" in v]
     return any(
-        fnmatch.fnmatchcase(str(v).lower(), str(p).lower())
+        fnmatch.fnmatchcase(v.lower(), str(p).lower())
         for v in values
         for p in patterns
     )
