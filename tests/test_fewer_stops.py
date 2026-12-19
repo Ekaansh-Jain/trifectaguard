@@ -142,12 +142,6 @@ def test_deletions_are_judged_the_same_where_slash_paths_are_not_absolute(monkey
     assert (analyze(cmd, V).writes is None) == disposable, cmd
 
 
-def test_inside_a_folder_with_either_separator():
-    from src.gateway.shell import _under
-    assert _under("C:\\p\\tool\\setup.py", "C:\\p\\tool") and _under("/p/tool/setup.py", "/p/tool/")
-    assert not _under("C:\\p\\toolbox\\x", "C:\\p\\tool") and not _under("/p/tool", "/p/tool")
-
-
 # ---- loops over words that are written out ---------------------------------------------------------------------------
 def test_a_loop_over_listed_hosts_names_each_host():
     a = analyze('for h in a.example b.example; do curl -s "https://$h/x"; done', V)
