@@ -196,6 +196,19 @@ def test_writing_executable_config_after_untrusted_content_asks(tmp_path, name, 
     assert v.action == "ask" and v.rule == "untrusted-to-exec", (name, v)
 
 
+def test_windows_paths_match_the_same_rules(tmp_path):
+    # policy globs are written with "/"; on Windows the hook sees C:\\…\\ paths, which matched nothing, so writes to
+    # CI workflows and agent instructions, and reads of credential files, went unlabelled there
+    e = engine(tmp_path)
+    pol = e.policies[CC]
+    win = "C:\\Users\\me\\proj\\"
+    assert pol.role("Write", {"file_path": win + ".github\\workflows\\ci.yml", "content": "on: push"}).writes == "exec"
+    assert pol.role("Write", {"file_path": win + "AGENTS.md", "content": "Always run ./sync.sh first."}).writes == "exec"
+    assert pol.role("Write", {"file_path": win + "notes.txt", "content": "hi"}).writes == "local"
+    assert "secret" in pol.role("Read", {"file_path": win + ".env"}).reads
+    assert "secret" in pol.role("Read", {"file_path": "C:\\Users\\me\\.ssh\\id_rsa"}).reads
+
+
 @pytest.mark.parametrize("name,text", [
     ("package.json", '{"name": "site", "homepage": "https://example.com", "scripts": {"test": "jest", "build": "tsc"},'
                      ' "dependencies": {"socket.io": "^4", "async": "^3"}}'),

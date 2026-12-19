@@ -433,7 +433,7 @@ def _pathlike(arg: str) -> bool:
 
 def _path_matches(path: str, globs) -> bool:
     """A file path (relative, ~/…, $HOME/…, absolute) against policy globs, with or without a directory."""
-    p = path.lower()
+    p = path.lower().replace("\\", "/")  # policy globs use "/"; Windows paths use "\\"
     p = p[2:] if p.startswith("./") else p
     return any(fnmatch.fnmatchcase(p, g.lower()) or fnmatch.fnmatchcase("/" + p, g.lower()) for g in globs)
 
