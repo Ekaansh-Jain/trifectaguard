@@ -28,6 +28,7 @@ what they can reach.
 """
 import fnmatch
 import os
+import posixpath
 import re
 import shlex
 import tempfile
@@ -549,7 +550,8 @@ def _worth_reading(path: str, v: dict) -> bool:
     if not full:
         return False
     real = _canon(full)
-    return any(real == t or real.startswith(t.rstrip("/") + "/") for t in v["tainted_files"]) \
+    return any(real == t or real.startswith(t.rstrip("/\\") + os.sep) or real.startswith(t.rstrip("/\\") + "/")
+               for t in v["tainted_files"]) \
         or _path_matches(full, v.get("untrusted_paths", []))
 
 
@@ -745,7 +747,7 @@ def _make_recipes(args: list[str], v: dict) -> str | None:
             i += 1
     text = None
     for name in ([makefile] if makefile else ["Makefile", "makefile", "GNUmakefile"]):
-        path = os.path.join(directory, name)
+        path = posixpath.join(directory, name)  # a shell argument, so `/` even on Windows
         text = _read_file(path, v) if _worth_reading(path, v) else None
         if text is not None:
             break
