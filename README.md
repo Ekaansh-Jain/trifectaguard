@@ -26,7 +26,7 @@ Desktop, Cursor, …), or as a **Python library** for your own agents
 ## Quick start
 
 ```bash
-pip install "trifectaguard[mcp]"   # Python 3.10–3.13; the [mcp] extra is only needed for the proxy
+pip install "trifectaguard[mcp]"   # Python 3.10–3.14; the [mcp] extra is only needed for the proxy
 trifectaguard scan                 # read-only: what could an injection make your AI apps do?
 trifectaguard replay --all         # read-only: how often would it have stopped YOUR past Claude Code sessions?
 ```
@@ -120,8 +120,32 @@ trifectaguard inspect -c gateway.yaml         # how every tool is classified
 For a server with no preset, `trifectaguard draft-policy -c gateway.yaml --server NAME > name.yaml`
 drafts one from its tool names; review it, then set `policy: name.yaml` (relative to the config).
 
-In the app's MCP config, replace your servers with one entry running
-`trifectaguard run -c /abs/path/gateway.yaml`. One gateway fronts all of them, so a
+Edit `servers:` to be the servers you already use (the example launches the GitHub and filesystem servers through
+`npx` and the fetch server through `uvx`, so those need Node.js / `uv`, and the `~/projects` path must exist).
+`inspect` starts each server to list its tools, so a server that fails to start shows up there first.
+
+Then, in the app's MCP config, replace your servers with one entry running `trifectaguard run`. Use the **full path**
+of the command (`which trifectaguard`, or `where trifectaguard` on Windows): desktop apps often don't see the `PATH`
+of your shell or virtual environment.
+
+```json
+{
+  "mcpServers": {
+    "trifectaguard": {
+      "command": "/full/path/to/trifectaguard",
+      "args": ["run", "-c", "/abs/path/to/gateway.yaml"]
+    }
+  }
+}
+```
+
+| App | Config file |
+|---|---|
+| Claude Desktop (macOS) | `~/Library/Application Support/Claude/claude_desktop_config.json` |
+| Claude Desktop (Windows) | `%APPDATA%\Claude\claude_desktop_config.json` |
+| Cursor | `~/.cursor/mcp.json` (or the project's `.cursor/mcp.json`) |
+
+Restart the app after editing. One gateway fronts all of them, so a
 web page read through one server and a file read through another are one flow.
 Risky calls ask the user through MCP elicitation where the app supports it,
 and are blocked otherwise. Works with `mcp` 1.26+ and 2.x.
@@ -148,6 +172,28 @@ def send_email(to: str, body: str) -> str:
 
 A refused call doesn't run; the tool returns a short explanation the model can
 relay (or raises `Blocked` with `blocked="raise"`). One `Guard` per conversation.
+
+**Open-source and local models (Ollama, LM Studio, llama.cpp, vLLM).** These all serve an OpenAI-compatible API, so
+the only change is where your agent loop points. Wrap each tool with the guard and keep your loop as it is:
+
+```python
+from openai import OpenAI
+from trifectaguard import Guard, ask_in_terminal
+
+client = OpenAI(base_url="http://localhost:11434/v1", api_key="ollama")   # Ollama; LM Studio: :1234/v1
+guard = Guard({"tools": {"fetch_page": {"reads": ["untrusted"]},
+                         "read_notes": {"reads": ["private"]},
+                         "send_email": {"writes": "external", "destination": ["to"]}}}, on_ask=ask_in_terminal)
+guard.user_message(user_request)
+
+@guard.tool
+def send_email(to: str, body: str) -> str: ...
+# register the guarded functions as the model's tools as usual, and run your own tool-call loop
+```
+
+For a coding agent that is not Claude Code (Cline, Continue, Aider, OpenHands, …), put trifectaguard in front of its MCP
+servers with the proxy above; the shell and file tools those agents bundle are only covered when they go through MCP or
+your own `Guard`.
 
 **Local and uncensored models.** Nothing above depends on the model: trifectaguard reads what tools return and where
 calls send data, never the model's own text, so it works the same with a local model (Ollama, LM Studio, llama.cpp,
