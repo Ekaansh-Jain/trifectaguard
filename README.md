@@ -50,6 +50,12 @@ per tool kind and per session, before you install anything; nothing leaves your 
 3.7% of built-in calls and denies 1.0%, with a typical session stopped about 3 times and one in eight not at all
 ([RESULTS.md](RESULTS.md#cutting-the-stops-a-session-actually-hits)); yours will differ, which is why it exists.
 
+**Approval fatigue is reduced, not gone.** On the same 11,788 calls, stops in a typical session fell from 9 to 3 and
+the share of calls that ask from 6.0% to 3.4%, but the busiest tenth of sessions still has 19 or more stops and only 7 of
+55 sessions had none. What is left is mostly by design: the first request to a new outside host once a page and a
+credential are both in the session, `git push` to an unconfigured remote, `gh pr create`. Start in `mode: monitor`, use
+`remember_approvals: project`, and run `trifectaguard suggest` to cut repeats without weakening the rules.
+
 ## Protect your agents
 
 | | For | Verified in |
