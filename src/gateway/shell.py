@@ -551,6 +551,27 @@ def _git_globals(args: list[str]) -> tuple[list[str], list[str], list[str]]:
     return args[i:], dirs, settings
 
 
+# which repository git uses, and where its remotes point, when set from the environment
+_GIT_ENV = re.compile(r"\bGIT_(?:DIR|COMMON_DIR|CONFIG\w*)=")
+_TOPLEVEL = "git rev-parse --show-toplevel"
+
+
+def _into(target: str, v: dict, command: str) -> dict:
+    """The policy vars after a `cd`. When where it leads can't be told (`cd "$D"`, `cd -`) they are marked `lost`:
+    `origin` there may be anyone's, and nothing says a relative `rm -rf` is in a temp directory. The last known
+    directory is kept for finding the scripts the command runs."""
+    if target.strip("$() ") == _TOPLEVEL:
+        return v  # the same repository
+    if not re.search(r"\bHOME=", command):
+        target = re.sub(r"^\$(?:HOME\b|\{HOME\})", "~", target)
+    if re.match(r"^[A-Za-z]:\\", target):
+        target = target.replace("\\", "/")
+    base = _resolve(target, v)
+    if not base or (v.get("lost") and not _isabs(os.path.expanduser(target))):
+        return {**v, "lost": True, "in_temp": False}
+    return {**v, "cwd": os.path.normpath(base), "lost": False, "in_temp": _lands_in_temp(target, base, command)}
+
+
 def _remote_name(url: str) -> str | None:
     """`https://github.com/me/app.git` / `git@github.com:me/app.git` → `github.com/me/app`; None if not literal."""
     m = re.match(r"^[a-z][a-z0-9+.-]*://(?:[^@/]*@)?([^/:]+)(?::\d+)?/(.+)$", url, re.I) or \
@@ -1534,7 +1555,13 @@ def analyze(command: str, v: dict, _depth: int = 0) -> Analysis:
                 fnmatch.fnmatchcase(text.lower(), m.lower()) for m in v.get("hook_markers", [])):
             worse("exec")  # a Makefile, package.json… given something to run
 
-    vv = v  # the policy vars with the directory the command is in as it goes (`cd sub && make`)
+    # the policy vars with the directory the command is in as it goes (`cd sub && make`)
+    vv = {**v, "git_home": v.get("git_home", v.get("cwd"))}  # git_remotes are the remotes of that directory
+    if _GIT_ENV.search(command):
+        vv["repo_unsure"] = True
+    came_from: list[dict] = []  # pushd
+    moves = 0
+    one_chain = not re.search(r"[;\n|()`]|(?<!&)&(?!&)", command)  # only `&&`: every `cd` before a command worked
     new_remotes: dict[str, str | None] = {}  # remotes this command adds or repoints before it pushes
     assigns: dict[str, str] = {}  # `S=/tmp/x;` on a line of its own, for `rm -rf $S/venv` after it
     for words, piped, body in cmds:
@@ -1550,19 +1577,30 @@ def analyze(command: str, v: dict, _depth: int = 0) -> Analysis:
             continue
         if not prog:
             continue
-        if prog == "cd" and args:
-            args = [_fill_in(args[0], _known(command, assigns)), *args[1:]]
-        if prog == "cd" and args and "$" not in args[0] and not args[0].startswith("-"):
-            base = _resolve(args[0], vv)
-            if base:
-                vv = {**vv, "cwd": os.path.normpath(base), "in_temp": _lands_in_temp(args[0], base, command)}
+        if prog in ("cd", "chdir", "pushd", "popd"):
+            while args and re.match(r"^-(?:[LPe@]+|-)$", args[0]):
+                args = args[1:]
+            before = vv
+            if prog == "popd":
+                vv = came_from.pop() if came_from and (not args or ">" in args[0]) else {**vv, "lost": True, "in_temp": False}
+            else:
+                if prog == "pushd":
+                    came_from.append(vv)
+                if args[:1] == ["$"]:
+                    args = [" ".join(args)]  # an unquoted `$(…)` comes apart into words
+                home = "~" if prog != "pushd" else "-"  # a bare `cd` goes home; a bare `pushd` swaps two directories
+                vv = _into(_fill_in(args[0], _known(command, assigns)) if args else home, vv, command)
+            moves += (vv.get("cwd"), vv.get("lost")) != (before.get("cwd"), before.get("lost"))
+            if moves > 1 and not one_chain:  # `cd "$D"; (cd /project && ls); git push`: the way back may not count
+                vv = {**vv, "repo_unsure": True}
             continue
         here = vv
+        if any(os.path.basename(w) == "env" for w in words) and any(re.match(r"^(?:-[a-zA-Z0]*C|--chdir)", w) for w in words):
+            here = {**here, "lost": True}  # `env -C dir git push`
         if prog == "git" and args[:1] and args[0].startswith("-"):
             args, git_dirs, settings = _git_globals(args)
             for d in git_dirs:
-                base = _resolve(_fill_in(d, _known(command, assigns)), here)
-                here = {**here, "cwd": os.path.normpath(base) if base else "", "git_remotes": {}}
+                here = _into(_fill_in(d, _known(command, assigns)), here, command)
             if any(_GIT_RUNS.match(s) for s in settings):
                 worse("exec")  # `git -c core.sshCommand=…`: runs that program
         joined = " ".join([prog, *args]).lower()
@@ -1608,14 +1646,15 @@ def analyze(command: str, v: dict, _depth: int = 0) -> Analysis:
                     egress = False  # a plain GET from a registry or forge sends nothing but its URL
         elif prog == "git" and _starts(prog, args, ["git push", "git pull", "git fetch", "git ls-remote"]):
             forced = _forced(args)  # rewriting history on the remote is never "just a push"
-            in_project = here.get("cwd") == v.get("cwd")
+            unsure = here.get("lost") or here.get("repo_unsure")
+            in_project = not unsure and os.path.normpath(here.get("cwd") or "") == os.path.normpath(here.get("git_home") or "")
             host = _git_remote_host(args, v.get("git_remotes") or {}) if in_project and not new_remotes else None
             if host and not forced:
                 hosts.append(host)
                 trusted.append(host)
             elif args[0] == "push" and not forced:
                 # another repository than the project's: say which, so approving it once is enough
-                where = _git_remote_host(args, {**_repo_remotes(here.get("cwd")), **new_remotes})
+                where = _git_remote_host(args, {**_repo_remotes(None if unsure else here.get("cwd")), **new_remotes})
                 if where:
                     hosts.append(f"git push to {where}")
         elif prog == "git" and args[:1] == ["remote"] and args[1:2] and args[1] in ("add", "set-url"):

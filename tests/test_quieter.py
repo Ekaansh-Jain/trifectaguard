@@ -82,6 +82,41 @@ def test_a_push_from_another_repository_is_approved_once_per_remote(tmp_path):
     assert sh(e, f"cd {repo} && git push fork main").action == "ask"
 
 
+PUSH = "git push origin main"
+
+
+def in_project():
+    e = engine("/home/me/project")
+    e.policies[CC].vars["git_remotes"] = {"origin": "github.com"}
+    return e
+
+
+@pytest.mark.parametrize("cmd", [
+    PUSH, f"cd /home/me/project && {PUSH}", f"D=/home/me/project; cd $D && {PUSH}", f"git -C /home/me/project {PUSH[4:]}",
+    f"cd $(git rev-parse --show-toplevel) && {PUSH}", f'cd "$(git rev-parse --show-toplevel)" && {PUSH}',
+    f"cd /elsewhere && ls && cd /home/me/project && {PUSH}", f"pushd sub && popd && {PUSH}",
+])
+def test_pushing_where_the_project_pushes_is_free(cmd):
+    assert sh(in_project(), cmd).action == "allow"
+
+
+@pytest.mark.parametrize("cmd", [
+    'cd "$D" && P', "cd $(mktemp -d) && P", "cd - && P", "cd && P", "cd ~ && P", 'cd "$HOME/x" && P', "cd 'C:\\other' && P",
+    "cd /else* && P", "cd -P /elsewhere && P", "cd -- /elsewhere && P", "pushd /elsewhere && P", 'pushd "$D"; P', "popd; P",
+    'cd "$D" && cd sub && P', "cd /elsewhere && bash -c 'P'", "cd \"$D\" && bash -c 'P'", "env -C /elsewhere P",
+    "GIT_DIR=/elsewhere/.git P", "export GIT_DIR=/elsewhere/.git; P", "GIT_DIR=/elsewhere/.git; cd /home/me/project && P",
+    "GIT_CONFIG_GLOBAL=x P", 'git -C "$D" push origin main', 'cd "$D" && git -C sub push origin main',
+    'cd "$D"; (cd /home/me/project && ls); P', "cd /elsewhere; false && cd /home/me/project; P",
+    "cd /elsewhere; (cd /home/me/project; ls); bash -c 'P'", "HOME=/elsewhere; cd $HOME && P",
+])
+def test_origin_in_a_directory_that_cannot_be_told_is_not_the_projects(cmd):
+    assert sh(in_project(), cmd.replace("P", PUSH) if "-P" not in cmd else cmd.replace("&& P", f"&& {PUSH}")).action == "ask"
+
+
+def test_a_directory_that_cannot_be_told_is_not_a_temp_directory():
+    assert sh(engine("/home/me/project"), 'cd /tmp && cd "$D" && rm -rf src').action == "ask"
+
+
 # ---- approvals ------------------------------------------------------------------------------------------
 
 def test_hosts_approved_one_by_one_are_approved_together():
