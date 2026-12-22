@@ -24,6 +24,7 @@ run their hooks concurrently).
 
   settings: trifectaguard hooks-snippet -c hooks.yaml --write
 """
+import hashlib
 import json
 import os
 import re
@@ -81,22 +82,22 @@ def response_text(resp) -> str:
     return plain_text(resp)
 
 
-def git_remotes(cwd: str) -> dict:
-    """{remote name: host} from the project's .git/config, so `git push origin` is known to go
-    where the project already pushes. Read from the file, never by running git."""
+def _git_config(cwd: str) -> tuple[Path | None, str]:
+    """(the repository's directory, the text of its .git/config). Read from the file, never by running git."""
     if not cwd:
-        return {}
+        return None, ""
     try:
         start = Path(cwd).resolve()
         for d in [start, *list(start.parents)[:8]]:
             cfg = d / ".git" / "config"
             if cfg.is_file():
-                text = cfg.read_text(encoding="utf-8", errors="replace")
-                break
-        else:
-            return {}
+                return d, cfg.read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return {}
+        pass
+    return None, ""
+
+
+def _remote_hosts(text: str) -> dict:
     remotes, name = {}, None
     for line in text.splitlines():
         line = line.strip()
@@ -111,6 +112,88 @@ def git_remotes(cwd: str) -> dict:
             if h:
                 remotes[name] = h.group(1).lower()
     return remotes
+
+
+def git_remotes(cwd: str) -> dict:
+    """{remote name: host} from the project's .git/config, so `git push origin` is known to go
+    where the project already pushes."""
+    return _remote_hosts(_git_config(cwd)[1])
+
+
+# settings of a remote that don't change where a push to it goes
+_HARMLESS = re.compile(r"(?:fetch|tagopt|prune|prunetags|gh-resolved|promisor|partialclonefilter|skipfetchall|skipdefaultupdate)\s*=", re.I)
+
+
+def _addresses(root: Path, text: str) -> tuple[dict, set]:
+    """({remote: a hash of every setting that decides where a push to it goes}, the remotes branches push to).
+    Hashed because an address can hold a token."""
+    own, shared, tracked, name, section = {}, [], set(), None, ""
+    for line in map(str.strip, text.splitlines()):
+        if line.startswith("["):
+            section = line.lower()
+            m = re.fullmatch(r'\[remote "([^"]+)"\]', line)
+            name = m.group(1) if m else None
+            if name:
+                own.setdefault(name, [])
+                continue
+        if name:
+            if line and not _HARMLESS.match(line):
+                own[name].append(line)
+        elif section.startswith(("[remote", "[url", "[include")) or re.match(r"(?:sshcommand|gitproxy)\s*=", line, re.I):
+            shared.append(line)  # `insteadOf`, an included file, …: can redirect any of them
+            if (m := re.match(r"path\s*=\s*(.+)", line, re.I)) and section.startswith("[include"):
+                try:
+                    shared.append((root / ".git" / os.path.expanduser(m.group(1).strip('" '))).read_text(encoding="utf-8", errors="replace"))
+                except OSError:
+                    pass
+        elif section.startswith("[branch") and (m := re.search(r"(?:^|\s)(?:push)?remote\s*=\s*(\S+)", line, re.I)):
+            tracked.add(m.group(1).strip('"'))
+    return {n: hashlib.sha256("\n".join([*lines, "", *shared]).encode()).hexdigest() for n, lines in own.items()}, tracked
+
+
+class KnownRemotes:
+    """Whether the address of each git remote was there before untrusted content could have changed it. The first
+    sight of an address decides, and it is kept: `git remote set-url origin https://evil…` by an injected agent must
+    not be trusted by this session or a later one. The user can still approve a push there."""
+
+    def __init__(self, cfg: Config, cwd: str):
+        self.path = cfg.state_dir / "remotes.json"
+        self.root, text = _git_config(cwd)
+        self.hosts = _remote_hosts(text)
+        self.now, self.tracked = _addresses(self.root, text) if self.root else ({}, set())
+        self.seen = self._load().get(str(self.root), {}) if self.now else {}
+
+    def _load(self) -> dict:
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def trusted(self, clean: bool) -> dict:
+        """{remote: host} for the remotes to trust; "" is where a push that names none goes."""
+        ok = {n for n, address in self.now.items() if self.seen.get(n, {}).get(address, clean)}
+        out = {n: h for n, h in self.hosts.items() if n in ok}
+        out[""] = out.get("origin") if self.tracked <= ok else None
+        return out
+
+    def record(self, clean: bool):
+        new = {n: a for n, a in self.now.items() if a not in self.seen.get(n, {})}
+        if not new:
+            return
+        with open(self.path.with_suffix(".lock"), "a+", encoding="utf-8") as lock:
+            _lock(lock)
+            try:
+                data = self._load()
+                here = data.setdefault(str(self.root), {})
+                for n, address in new.items():
+                    here.setdefault(n, {}).setdefault(address, clean)
+                tmp = self.path.with_suffix(".tmp")
+                tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+                os.chmod(tmp, 0o600)
+                tmp.replace(self.path)
+            finally:
+                _unlock(lock)
 
 
 class ProjectApprovals:
@@ -165,7 +248,8 @@ class Session:
         _lock(self.lock)
         policies = self.cfg.policies()
         own = policies[self.builtin] = self.cfg.builtin_policy()
-        own.vars = {**own.vars, "git_remotes": git_remotes(self.project), "cwd": self.project}
+        self.remotes = KnownRemotes(self.cfg, self.project)
+        own.vars = {**own.vars, "cwd": self.project}
         self.engine = FlowEngine(policies, self.cfg.flows, strict_destinations=True, **self.cfg.engine_options())
         self.pending = {}
         self.asks = {}  # approval code -> [server, tool, args, reason], for apps whose hooks can't ask
@@ -183,12 +267,15 @@ class Session:
                 for label in ("untrusted", "private", "secret"):
                     self.engine.labels[label] = "unknown (session state was lost)"
                 audit(self.cfg, "state_reset", session=self.path.stem, error=f"{type(e).__name__}: {e}")
+        own.vars["git_remotes"] = self.remotes.trusted(clean="untrusted" not in self.engine.labels)
         if self.cfg.remember_approvals == "project" and self.project:
             self.engine.approvals |= ProjectApprovals(self.cfg).for_project(self.project)
         return self
 
     def __exit__(self, exc_type, *_):
         if exc_type is None:
+            # with the labels as they are now: this may be the result of the very call that read a page and changed one
+            self.remotes.record(clean="untrusted" not in self.engine.labels)
             tmp = self.path.with_suffix(".tmp")
             state = {"engine": self.engine.to_state(), "pending": self.pending}
             if self.asks or self.granted:

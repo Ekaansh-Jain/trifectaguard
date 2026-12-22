@@ -119,7 +119,7 @@ project`, a destination you approve in a project isn't asked again there.
 
 What it won't interrupt: requests to your own machine (`curl localhost:…`), plain GETs from package
 registries and forges (`trusted_hosts` in the policy), `git push` to a remote configured in the
-project (never a force push), local `rsync`, and ordinary source code that merely contains words like
+project (one whose address was there before the session read outside content, or that you approved) (never a force push), local `rsync`, and ordinary source code that merely contains words like
 `key` or `token` (see `secret_scan` and `credentials_after_untrusted` in `hooks.example.yaml`).
 A tool you haven't listed asks once per session instead of blocking, except the Claude desktop app's own interface
 tools (task list, panes, chapters) and its browser's housekeeping (tabs, window size, your own dev server, `localhost`),

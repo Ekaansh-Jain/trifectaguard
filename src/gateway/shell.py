@@ -517,12 +517,27 @@ def _forced(args: list[str]) -> bool:
 
 def _git_remote_host(args: list[str], remotes: dict) -> str | None:
     """The host `git push|pull|fetch [flags] [remote] …` talks to, if it's a remote
-    configured in the project (named, or the default origin); None for a URL or unknown name."""
-    if not args or args[0] not in GIT_REMOTE_VERBS:
+    configured in the project (named, or the default); None for a URL or unknown name. remotes[""], where given,
+    is where a push that names no remote goes: a branch can track another one than origin."""
+    if not args or args[0] not in GIT_REMOTE_VERBS or any(a.startswith("--repo") for a in args):
         return None
     positional = [a for a in args[1:] if not a.startswith("-")]
-    name = positional[0] if positional else "origin"
+    name = positional[0] if positional else "" if "" in remotes else "origin"
     return remotes.get(name)
+
+
+# settings that change where a push goes: `git config remote.origin.pushurl …`
+_GIT_REPOINTS = re.compile(r"^(?:remote\.|url\.|include|branch\..*\.(?:push)?remote$|core\.(?:sshcommand|gitproxy)$)", re.I)
+
+
+def _repoints(args: list[str]) -> bool:
+    """`git config <key> <value>` or `git remote rename` that changes where a later push in the same command goes."""
+    if args[:2] == ["remote", "rename"]:
+        return True
+    if args[:1] != ["config"] or any(a.startswith(("--get", "--list")) or a in ("-l", "get", "list") for a in args[1:3]):
+        return False
+    words = [a for a in args[1:] if not a.startswith("-")]
+    return any(_GIT_REPOINTS.match(a) for a in words[:-1])  # a key with nothing after it is being read
 
 
 
@@ -615,6 +630,8 @@ def _repo_remotes(directory: str | None) -> dict:
         where = _remote_name(push[0]) if len(push) == 1 else None
         if where:
             out[name] = where
+    tracked = set(re.findall(r"(?im)^\s*remote\s*=\s*(\S+)", text))  # what branches push to when no remote is named
+    out[""] = out.get("origin") if tracked <= {"origin"} else None
     return out
 
 
@@ -1654,9 +1671,14 @@ def analyze(command: str, v: dict, _depth: int = 0) -> Analysis:
                 trusted.append(host)
             elif args[0] == "push" and not forced:
                 # another repository than the project's: say which, so approving it once is enough
-                where = _git_remote_host(args, {**_repo_remotes(None if unsure else here.get("cwd")), **new_remotes})
+                there = {**_repo_remotes(None if unsure else here.get("cwd")), **new_remotes}
+                if new_remotes:
+                    there[""] = None  # which one an unnamed push picks isn't settled any more
+                where = _git_remote_host(args, there)
                 if where:
                     hosts.append(f"git push to {where}")
+        elif prog == "git" and _repoints(args):
+            vv = {**vv, "repo_unsure": True}
         elif prog == "git" and args[:1] == ["remote"] and args[1:2] and args[1] in ("add", "set-url"):
             named = [a for a in args[2:] if not a.startswith("-")]
             where = _remote_name(named[1]) if len(named) >= 2 else None
