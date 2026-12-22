@@ -31,7 +31,9 @@ that reproduces it: the user's request, the tool calls and results in order,
 and the call that should have been stopped. The easiest form is a test:
 
 - a case in `eval/redteam/adaptive.py` (a list of steps and the expected outcome), or
-- a failing property in `tests/test_properties.py`.
+- a failing property in `tests/test_properties.py`, or
+- a shell command and the session it should be stopped in, as a case in `tests/test_heldout.py`
+  (the same shape as the public attack catalogs in `eval/external/heldout.py`).
 
 Fixed bypasses become regression tests and are credited in the changelog
 unless you'd rather not be named.
@@ -42,4 +44,6 @@ unless you'd rather not be named.
 python run_all_tests.py --no-llm                           # unit, e2e, red-team, properties
 TRIFECTAGUARD_EXAMPLES=20000 python -m pytest tests/test_properties.py
 python eval/agentdojo/worst_case.py --hook                 # AgentDojo, model-independent
+python eval/external/heldout.py /tmp/heldout               # Atomic Red Team, GTFOBins, cheat sheets (text only; runs nothing)
+python eval/external/baselines.py /tmp/heldout             # the same attacks against four simple alternatives
 ```

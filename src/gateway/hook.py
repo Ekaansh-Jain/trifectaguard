@@ -14,6 +14,10 @@ Bash, …) as well as every MCP server, and uses Claude Code's own approval
 prompt. It never answers "allow": it can only add scrutiny on top of the
 user's permission settings, never remove it.
 
+Codex and Gemini CLI run the same engine through agents.py, which translates
+their events and decisions. Their hooks can't ask the user, so there an "ask"
+becomes a deny plus an approval code the user can type (see Session.ask).
+
 Each hook call is a fresh process, so session state lives in
 <state_dir>/sessions/<session_id>.json behind a file lock (parallel tool calls
 run their hooks concurrently).
@@ -23,15 +27,20 @@ run their hooks concurrently).
 import json
 import os
 import re
+import secrets
 import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import dlp
 from .config import Config
 from .engine import FlowEngine, plain_text
 
 BUILTIN = "claude-code"  # server name used for Claude Code's own tools
+APPROVE = re.compile(r"\bapprove[ \t]+([a-z2-9]{6})\b", re.I)
+CODE_CHARS = "abcdefghjkmnpqrstuvwxyz23456789"  # no 0/o or 1/l/i
+MAX_ASKS = 50  # stopped calls per session that can still be approved
 
 try:  # an exclusive lock per session file: fcntl on macOS/Linux, msvcrt on Windows
     import fcntl
@@ -60,12 +69,12 @@ SESSION_TTL_S = 7 * 24 * 3600
 _SAFE_ID = re.compile(r"[^A-Za-z0-9_.-]")
 
 
-def split_tool(tool_name: str) -> tuple[str, str]:
+def split_tool(tool_name: str, builtin: str = BUILTIN) -> tuple[str, str]:
     """'mcp__github__get_issue' → ('github', 'get_issue'); 'Bash' → ('claude-code', 'Bash')."""
     if tool_name.startswith("mcp__"):
         server, _, tool = tool_name[len("mcp__"):].partition("__")
         return server, tool
-    return BUILTIN, tool_name
+    return builtin, tool_name
 
 
 def response_text(resp) -> str:
@@ -141,8 +150,9 @@ class ProjectApprovals:
 class Session:
     """Load → mutate → save one session's engine under an exclusive lock."""
 
-    def __init__(self, cfg: Config, session_id: str, project: str = ""):
+    def __init__(self, cfg: Config, session_id: str, project: str = "", builtin: str = BUILTIN):
         self.cfg = cfg
+        self.builtin = builtin
         self.project = project
         sid = _SAFE_ID.sub("_", session_id or "default")
         self.dir = cfg.state_dir / "sessions"
@@ -154,16 +164,18 @@ class Session:
         self.lock = open(self.lock_path, "a+", encoding="utf-8")
         _lock(self.lock)
         policies = self.cfg.policies()
-        policies[BUILTIN] = self.cfg.builtin_policy()
-        policies[BUILTIN].vars = {**policies[BUILTIN].vars, "git_remotes": git_remotes(self.project),
-                                              "cwd": self.project}
+        own = policies[self.builtin] = self.cfg.builtin_policy()
+        own.vars = {**own.vars, "git_remotes": git_remotes(self.project), "cwd": self.project}
         self.engine = FlowEngine(policies, self.cfg.flows, strict_destinations=True, **self.cfg.engine_options())
         self.pending = {}
+        self.asks = {}  # approval code -> [server, tool, args, reason], for apps whose hooks can't ask
+        self.granted = []  # calls the user approved that name no destination: each good for one run
         if self.path.exists():
             try:
                 state = json.loads(self.path.read_text(encoding="utf-8"))
                 self.engine.load_state(state.get("engine", {}))
                 self.pending = state.get("pending", {})
+                self.asks, self.granted = state.get("asks", {}), state.get("granted", [])
             except (ValueError, TypeError, AttributeError) as e:
                 # Lost state must not become a clean slate: set it aside and
                 # assume the session has seen everything, so flows stay guarded.
@@ -178,11 +190,48 @@ class Session:
     def __exit__(self, exc_type, *_):
         if exc_type is None:
             tmp = self.path.with_suffix(".tmp")
-            tmp.write_text(json.dumps({"engine": self.engine.to_state(), "pending": self.pending}), encoding="utf-8")
+            state = {"engine": self.engine.to_state(), "pending": self.pending}
+            if self.asks or self.granted:
+                state |= {"asks": self.asks, "granted": self.granted}
+            tmp.write_text(json.dumps(state), encoding="utf-8")
             os.chmod(tmp, 0o600)
             tmp.replace(self.path)
         _unlock(self.lock)
         self.lock.close()
+
+    def ask(self, server: str, tool: str, args: dict, reason: str) -> str:
+        """The code that approves this call. Only a prompt the user types can spend it: the agent can't submit one."""
+        for code, (*call, _) in self.asks.items():
+            if call == [server, tool, args]:
+                return code
+        code = "".join(secrets.choice(CODE_CHARS) for _ in range(6))
+        self.asks = {**dict(list(self.asks.items())[1 - MAX_ASKS:]), code: [server, tool, args, reason]}
+        return code
+
+    def redeem(self, prompt: str) -> tuple[list, list]:
+        """Approve the calls whose codes the user typed: ([(tool, args)], [codes that match nothing])."""
+        done, unknown = [], []
+        for code in dict.fromkeys(m.lower() for m in APPROVE.findall(prompt)):
+            if code not in self.asks:
+                unknown.append(code)
+                continue
+            server, tool, args, _ = self.asks.pop(code)
+            if not self.remember(server, tool, args):
+                self.granted.append([server, tool, args])
+            audit(self.cfg, "approved", server=server, tool=tool, session=self.path.stem, source=f"{self.builtin}-hook")
+            done.append((tool, args))
+        return done, unknown
+
+    def remember(self, server: str, tool: str, args: dict) -> bool:
+        """Don't ask again for this call's destination. False when it names none: that is approved one call at a time."""
+        dests = self.engine.approval_destinations(server, tool, args)
+        # a tool nothing classifies has no destination to scope by: remember it per tool
+        if not dests and self.engine.role(server, tool, args).rule != "unclassified":
+            return False
+        self.engine.approve(None, server, tool, args)
+        if dests and self.cfg.remember_approvals == "project" and self.project:
+            ProjectApprovals(self.cfg).add(self.project, (server, tool, self.engine._dest_key(dests)))
+        return True
 
 
 def audit(cfg: Config, event: str, **fields):
@@ -214,34 +263,95 @@ def decision(action: str, reason: str) -> dict:
                                    "permissionDecisionReason": reason}}
 
 
-def handle(cfg: Config, data: dict) -> dict | None:
-    """Process one hook event; returns the JSON to print, or None for no opinion."""
+def observe(s: Session, server: str, calls: list, text: str):
+    """Record a result that covers several files at once (a patch, `@a @b`): each file adds its labels. When one of
+    them is untrusted the text counts as untrusted only, since nothing says which part of it came from which file."""
+    reads = [s.engine.role(server, tool, args).reads for tool, args in calls]
+    mixed = any("untrusted" in r for r in reads)
+    for (tool, args), r in zip(calls, reads):
+        s.engine.observe(server, tool, args, text if "untrusted" in r or not mixed else "")
+    if mixed and any("secret" in r for r in reads):
+        s.engine.secrets |= dlp.find_secrets(text, strict=False)
+
+
+def preview(tool: str, args: dict) -> str:
+    """One line that shows the user which call this is, safe to print in a terminal."""
+    text = args.get("command") if isinstance(args.get("command"), str) else json.dumps(args, default=str)
+    text = "".join(c if c.isprintable() else " " for c in text)
+    return f"{tool}: {text[:300]}{'…' if len(text) > 300 else ''}"
+
+
+def stopped(s: Session, server: str, tool: str, args: dict, v) -> dict:
+    """An "ask" in an app whose hooks can't ask: denied, with a way for the user (not the agent) to approve it."""
+    code = s.ask(server, tool, args, v.reason)
+    out = decision("deny", f"[trifectaguard] Stopped until the user approves it: {v.reason} (rule: {v.rule}). Do not retry "
+                           f"this or send the data another way. Tell the user what you wanted to do and why, and that "
+                           f"trifectaguard's own message shows how to approve it.")
+    return {**out, "systemMessage": f"trifectaguard stopped a call that needs your approval.\n  {preview(tool, args)}\n"
+                                    f"  why: {v.reason}\n  To allow it, reply:  approve {code}"}
+
+
+def prompted(s: Session, data: dict) -> dict | None:
+    """The user's prompt in an app whose hooks can't ask: trusted text, and approval codes."""
+    done, unknown = s.redeem(data.get("prompt") or "")
+    said = [f"trifectaguard: approved {preview(tool, args)}" for tool, args in done]
+    said += [f"trifectaguard: no stopped call has the code {c}; nothing was approved" for c in unknown]
+    if not said:
+        return None
+    out = {"systemMessage": "\n".join(said)}
+    if done:
+        out["hookSpecificOutput"] = {"hookEventName": "UserPromptSubmit", "additionalContext": (
+            "The user approved the call(s) trifectaguard stopped. Make each one again exactly as it was: "
+            + "; ".join(preview(tool, args) for tool, args in done))}
+    return out
+
+
+def before_tool(s: Session, server: str, tool: str, args: dict, call_id: str, data: dict, can_ask: bool) -> dict | None:
+    v = s.engine.check(server, tool, args)
+    if v.action == "allow":
+        return None
+    if v.action == "ask" and [server, tool, args] in s.granted:
+        s.granted.remove([server, tool, args])
+        return None
+    dests = s.engine._destinations(s.engine.role(server, tool, args), args)
+    fields = dict(server=server, tool=tool, rule=v.rule, reason=v.reason, destinations=dests,
+                  session=data.get("session_id"), source=f"{s.builtin}-hook")
+    if s.cfg.mode == "monitor":
+        audit(s.cfg, f"would_{v.action}", **fields)
+        return None
+    audit(s.cfg, "asked" if v.action == "ask" else "denied", **fields)
+    if v.action == "ask" and not can_ask:
+        return stopped(s, server, tool, args, v)
+    if v.action == "ask":
+        s.pending[call_id] = [server, tool, args]
+        return decision("ask", f"[trifectaguard] {v.reason}. Allow this call? (rule: {v.rule})")
+    return decision("deny", f"[trifectaguard blocked] {v.reason} (rule: {v.rule}). Do not retry "
+                            f"this or send the data another way; tell the user what was blocked.")
+
+
+def handle(cfg: Config, data: dict, builtin: str = BUILTIN, can_ask: bool = True) -> dict | None:
+    """Process one hook event; returns the JSON to print, or None for no opinion.
+
+    builtin: the server name the app's own tools go by. can_ask: whether the app's hooks can put a question to
+    the user. data["attached"]: [(tool, args)] the session read without a hook call of their own (`@file`), whose
+    content together is data["attached_text"]. data["starts"]: the call's reads count from when it starts."""
     event = data.get("hook_event_name")
-    with Session(cfg, data.get("session_id"), data.get("cwd") or "") as s:
+    with Session(cfg, data.get("session_id"), data.get("cwd") or "", builtin) as s:
+        if data.get("attached"):
+            observe(s, builtin, data["attached"], data.get("attached_text") or "")
         if event == "UserPromptSubmit":
             s.engine.trust(data.get("prompt") or "")
-            return None
+            return None if can_ask else prompted(s, data)
 
-        server, tool = split_tool(data.get("tool_name", ""))
+        server, tool = split_tool(data.get("tool_name", ""), builtin)
         args = data.get("tool_input") or {}
         call_id = data.get("tool_use_id") or ""
 
         if event == "PreToolUse":
-            v = s.engine.check(server, tool, args)
-            if v.action == "allow":
-                return None
-            dests = s.engine._destinations(s.engine.role(server, tool, args), args)
-            fields = dict(server=server, tool=tool, rule=v.rule, reason=v.reason, destinations=dests,
-                          session=data.get("session_id"))
-            if cfg.mode == "monitor":
-                audit(cfg, f"would_{v.action}", **fields)
-                return None
-            audit(cfg, "asked" if v.action == "ask" else "denied", **fields)
-            if v.action == "ask":
-                s.pending[call_id] = [server, tool, args]
-                return decision("ask", f"[trifectaguard] {v.reason}. Allow this call? (rule: {v.rule})")
-            return decision("deny", f"[trifectaguard blocked] {v.reason} (rule: {v.rule}). Do not retry "
-                                    f"this or send the data another way; tell the user what was blocked.")
+            out = before_tool(s, server, tool, args, call_id, data, can_ask)
+            if out is None and data.get("starts"):  # its output can reach the agent before any PostToolUse
+                s.engine.observe(server, tool, args, "")
+            return out
 
         if event == "PostToolUse":
             asked = s.pending.pop(call_id, None)
@@ -249,15 +359,12 @@ def handle(cfg: Config, data: dict) -> dict | None:
                 # it ran, so the user said yes: don't ask again for this destination
                 # (sinks without a destination are approved one call at a time)
                 a_server, a_tool, a_args = asked
-                dests = s.engine.approval_destinations(a_server, a_tool, a_args)
-                # a tool nothing classifies has no destination to scope by: remember it per tool
-                unclassified = s.engine.role(a_server, a_tool, a_args).rule == "unclassified"
-                if dests or unclassified:
-                    s.engine.approve(None, a_server, a_tool, a_args)
-                    if dests and cfg.remember_approvals == "project" and data.get("cwd"):
-                        ProjectApprovals(cfg).add(data["cwd"], (a_server, a_tool, s.engine._dest_key(dests)))
-                audit(cfg, "approved", server=a_server, tool=a_tool, session=data.get("session_id"))
-            s.engine.observe(server, tool, args, response_text(data.get("tool_response")))
+                s.remember(a_server, a_tool, a_args)
+                audit(cfg, "approved", server=a_server, tool=a_tool, session=data.get("session_id"),
+                      source=f"{builtin}-hook")
+            files = args.get("file_path")
+            calls = [(tool, {**args, "file_path": f}) for f in files] if isinstance(files, list) and files else [(tool, args)]
+            observe(s, server, calls, response_text(data.get("tool_response")))
             return None
     return None
 

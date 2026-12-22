@@ -129,7 +129,7 @@ class Config:
 
 # MCP servers that ship with the apps people run Claude in, by name (an fnmatch pattern), and the bundled
 # policy that describes their tools. Only tools the policy lists are relaxed; the rest stay cautious.
-BUNDLED = {"ccd_*": "claude-desktop", "visualize": "claude-desktop",
+BUNDLED = {"ccd_*": "claude-desktop", "visualize": "claude-desktop", "terminal": "claude-desktop",
            "Claude_Browser": "browser", "claude-in-chrome": "browser"}
 
 

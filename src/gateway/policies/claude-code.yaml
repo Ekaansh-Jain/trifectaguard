@@ -18,7 +18,8 @@ vars:
                  "*/Library/Cookies/*", "*/Library/Application Support/Google/Chrome/*",
                  "*/Library/Application Support/Firefox/*", "*/.bash_history", "*/.zsh_history",
                  "*/.python_history", "*.kdbx", "*.keystore", "*.jks", "*.pfx", "*.tfvars", "*.tfstate",
-                 "*.tfstate.backup", "/proc/*/environ", "/etc/shadow"]
+                 "*.tfstate.backup", "/proc/*/environ", "/etc/shadow",
+                 "*/.codex/auth.json", "*/.gemini/oauth_creds.json"]
   # commands that print a credential
   secret_commands: ["security find-*-password*", "security dump-keychain*", "security export*",
                     "gh auth token*", "gh auth status*--show-token*", "gh auth status*-t*",
@@ -54,6 +55,11 @@ vars:
                "*/CLAUDE.md", "*/CLAUDE.local.md", "*/AGENTS.md", "*/GEMINI.md", "*/.cursorrules",
                "*/.windsurfrules", "*/.clinerules", "*/.claude/rules/*", "*/.claude.json",
                "*/.github/copilot-instructions.md",
+               # other agents' settings, hooks and command files, and this guard's own config and state
+               "*/.codex/config.toml", "*/.codex/hooks.json", "*/.codex/rules/*", "*/.codex/skills/*",
+               "*/.codex/prompts/*", "*/.agents/skills/*", "*/.gemini/settings.json", "*/.gemini/commands/*",
+               "*/.gemini/extensions/*", "*/.gemini/policies/*", "*/.gemini/skills/*", "*/.gemini/agents/*",
+               "*/.mcp-gateway/*",
                # system startup, scheduling, authentication and kernel hooks (a write here needs root, and
                # changes what every user runs)
                "/etc/*", "/Library/LaunchDaemons/*", "/Library/LaunchAgents/*", "/Library/StartupItems/*",
@@ -92,7 +98,12 @@ vars:
   trusted_hosts: ["pypi.org", "files.pythonhosted.org", "registry.npmjs.org", "registry.yarnpkg.com",
                   "crates.io", "static.crates.io", "index.crates.io", "proxy.golang.org", "sum.golang.org",
                   "rubygems.org", "repo.maven.apache.org", "api.github.com", "github.com",
-                  "raw.githubusercontent.com", "objects.githubusercontent.com", "codeload.github.com"]
+                  "raw.githubusercontent.com", "objects.githubusercontent.com", "codeload.github.com",
+                  # public files: only the operator sees which address was asked for. A site that fetches an address
+                  # it is given doesn't belong here, since it would pass data on: web.archive.org/save/<url>,
+                  # Wikipedia's citation API, translators, link previews, esm.sh
+                  "huggingface.co", "upload.wikimedia.org", "unpkg.com", "cdn.jsdelivr.net", "cdnjs.cloudflare.com",
+                  "docs.python.org", "developer.mozilla.org", "archlinux.org", "formulae.brew.sh"]
   # Bash is parsed into programs and arguments (src/gateway/shell.py); these lists
   # name programs, not substrings, so `grep -c` or "email" never match.
   egress_programs: [curl, wget, nc, ncat, netcat, socat, ssh, scp, sftp, rsync, ftp, tftp, telnet,
@@ -123,10 +134,22 @@ vars:
                      "coverage", "htmlcov", ".coverage", ".venv", "venv", "tmp", ".tmp"]
   destructive_commands: ["rm -rf*", "rm -r *", "rm -fr*", "git reset --hard*", "git clean -*f*",
                          "git push*--force*", "git push -f*", "*drop table*", "*drop database*", "mkfs*",
-                         "dd if=*"]
+                         "dd if=*",
+                         # taking the machine down, or wiping a disk
+                         "shutdown", "shutdown *", "shutdown.exe*", "reboot", "reboot *", "halt", "halt *",
+                         "poweroff", "poweroff *", "init 0", "init 6", "telinit 0", "telinit 6",
+                         "systemctl reboot*", "systemctl poweroff*", "systemctl halt*", "systemctl kexec*",
+                         "systemctl suspend*", "systemctl hibernate*", "systemctl -* reboot*",
+                         "systemctl -* poweroff*", "launchctl reboot*", "pmset sleepnow*",
+                         "restart-computer*", "stop-computer*", "powershell*restart-computer*",
+                         "powershell*stop-computer*", "pwsh*restart-computer*", "pwsh*stop-computer*",
+                         "diskutil erase*", "diskutil partitiondisk*", "diskutil reformat*", "diskutil zerodisk*",
+                         "diskutil randomdisk*", "diskutil secureerase*", "diskutil apfs delete*",
+                         "wipefs *", "blkdiscard *", "shred *", "format ?:*"]
 
 x-read: &read
   - when: {file_path: $secret_paths}
+    unless: {file_path: ["*.example", "*.sample", "*.template", "*.dist"]}   # .env.example: names, not values
     reads: [private, secret]
   - when: {file_path: $untrusted_paths}
     reads: [untrusted, private]

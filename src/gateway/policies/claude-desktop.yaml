@@ -3,8 +3,8 @@
 # unlisted they made EVERY session "untrusted" from its first call (the task list is the first thing
 # Claude draws), which turned an ordinary `.env` read plus any later command into a stop.
 #
-# Only the tools listed here are relaxed. The rest of those servers (starting sessions, binding or
-# merging a PR, cleaning up worktrees, reading a terminal …) is left unclassified, so it still asks
+# Only the tools listed here are relaxed. The rest of those servers (starting sessions, merging a PR,
+# cleaning up worktrees, typing into a terminal …) is left unclassified, so it still asks
 # like any tool nobody has described. Applied automatically; override a server by listing it in your
 # own config, or turn all bundled policies off with `bundled_policies: false`.
 name: claude-desktop
@@ -25,3 +25,16 @@ tools:
   get_window_layout: {}
   # visualize: static documentation for the drawing tool (show_widget renders HTML, so it stays unlisted)
   read_me: {}
+  # ccd_directory: which folder the session works in
+  change_directory: {}
+  # ccd_pr: which pull request the app shows. Its state includes text other people wrote
+  get_status: {reads: [untrusted]}
+  bind_pr: {}
+  unbind_pr: {}
+  # ccd_session_mgmt: your other sessions, which hold whatever those read
+  list_sessions: {reads: [private]}
+  search_session_transcripts: {reads: [untrusted, private]}
+  # terminal: looking at a tab (run_in_terminal runs commands, so it stays unlisted)
+  list_terminal_tabs: {}
+  stop_terminal_tab: {}
+  read_terminal: {reads: [untrusted, private]}

@@ -49,6 +49,9 @@ def main() -> int:
     r = run("--help")
     check("--help", r.returncode == 0 and "replay" in r.stdout, r.stderr)
 
+    r = run("demo")
+    check("demo", r.returncode == 0 and "BLOCKED" in r.stdout and "NOT STOPPED" not in r.stdout, r.stdout + r.stderr)
+
     r = run("scan")
     check("scan on a machine with no AI apps", r.returncode == 0 and "Nothing exposed" in r.stdout, r.stdout + r.stderr)
 
@@ -111,6 +114,12 @@ def main() -> int:
           (leak[0].stdout + leak[0].stderr) if leak else "no hook command")
     check("the installed hook leaves an ordinary command alone", bool(ok_) and ok_[0].returncode == 0 and not ok_[0].stdout.strip(),
           (ok_[0].stdout + ok_[0].stderr) if ok_ else "no hook command")
+
+    r = run("setup", "--enforce")
+    check("setup --enforce", r.returncode == 0 and "It is BLOCKING" in r.stdout, r.stdout + r.stderr)
+    r = run("uninstall")
+    left = json.loads(settings.read_text(encoding="utf-8")) if settings.exists() else {}
+    check("uninstall takes every hook out", r.returncode == 0 and not left.get("hooks"), r.stdout + str(left)[:200])
 
     shutil.rmtree(root, ignore_errors=True)
     print(f"\n{'ALL OK' if not failures else 'FAILED: ' + ', '.join(failures)}")

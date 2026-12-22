@@ -1,7 +1,7 @@
 """
 `trifectaguard scan`: a read-only audit of the AI apps on this machine.
 
-For each app (Claude Code, Claude Desktop, Cursor, Windsurf, VS Code) it finds
+For each app (Claude Code, Codex, Gemini CLI, Claude Desktop, Cursor, Windsurf, VS Code) it finds
 the configured MCP servers, recognises the ones we have policies for, and
 reports every combination that lets an injection move data or actions
 somewhere they shouldn't go: the same rules the engine enforces, applied to
@@ -120,6 +120,22 @@ def _load_json(path: Path):
     return _read_config(path)[0]
 
 
+def app_config(app, folder: Path) -> tuple[dict | None, str | None]:
+    """(document, problem) of the file that lists Codex's or Gemini CLI's MCP servers, in its folder."""
+    if app.key == "gemini":
+        return _read_config(folder / "settings.json")
+    try:
+        import tomllib
+    except ImportError:  # Python 3.10
+        return None, "reading TOML needs Python 3.11 or newer" if (folder / "config.toml").exists() else None
+    try:
+        return tomllib.loads((folder / "config.toml").read_text(encoding="utf-8-sig")), None
+    except FileNotFoundError:
+        return None, None
+    except (OSError, ValueError) as e:
+        return None, f"not readable as TOML ({e})"
+
+
 def _unreadable(path: Path, problem: str) -> str:
     return f"couldn't read {path}: {problem}. Servers configured there were NOT checked"
 
@@ -132,15 +148,15 @@ def _args(spec: dict) -> list:
 
 def _describe(spec: dict) -> str:
     """Package/URL only: never the full argument list (it may hold tokens)."""
-    if spec.get("url"):
-        return re.sub(r"\?.*$", "", str(spec["url"]))
+    if spec.get("url") or spec.get("httpUrl"):  # httpUrl: Gemini CLI
+        return re.sub(r"\?.*$", "", str(spec.get("url") or spec["httpUrl"]))
     cmd = [str(spec.get("command", ""))] + [str(a) for a in _args(spec)]
     pkg = next((a for a in cmd[1:] if not a.startswith("-") and ("/" in a or "mcp" in a.lower())), "")
     return f"{Path(cmd[0]).name} {pkg}".strip()
 
 
 def _identify(spec: dict) -> str | None:
-    blob = " ".join([str(spec.get("command", "")), *map(str, _args(spec)), str(spec.get("url", ""))])
+    blob = " ".join([str(spec.get("command", "")), *map(str, _args(spec)), str(spec.get("url") or spec.get("httpUrl") or "")])
     return next((name for name, rx in KNOWN if rx.search(blob)), None)
 
 
@@ -208,7 +224,83 @@ def _servers_to_sources(servers: dict, creds: list[str]) -> tuple[list, bool]:
     return out, wrapped
 
 
+def _hooks_off(app, docs: list, hooks_file: Path) -> str | None:
+    """Why the app won't run hooks that are installed in hooks_file, as far as its config files say."""
+    for path, doc in docs:
+        section = doc.get("features" if app.key == "codex" else "hooksConfig")
+        section = section if isinstance(section, dict) else {}
+        if section.get("hooks" if app.key == "codex" else "enabled") is False or "trifectaguard" in (section.get("disabled") or []):
+            return f"hooks are switched off in {path}"
+    if app.key == "codex":
+        # Codex records the hooks you trusted in its user config, as "<file>:<event>:<group>:<handler>"
+        hooks = docs[0][1].get("hooks") if docs else None
+        state = hooks.get("state") if isinstance(hooks, dict) else None
+        trusted = {k.split(":pre_tool_use:")[0] for k, v in (state.items() if isinstance(state, dict) else [])
+                   if ":pre_tool_use:" in k and isinstance(v, dict) and v.get("trusted_hash") and v.get("enabled") is not False}
+        if not {str(hooks_file), str(hooks_file.resolve())} & trusted:
+            return "Codex skips them until you trust them: open Codex and run /hooks"
+    return None
+
+
+def _agent_app(agent, home: Path, cwd: Path, creds: list[str]) -> App | None:
+    """Codex or Gemini CLI: built-in tools, MCP servers, hooks, and what it runs without asking."""
+    from .agents import app_dir
+    from .onboard import hook_mode
+    folders = list(dict.fromkeys([app_dir(agent, home), cwd / agent.home]))
+    name = "config.toml" if agent.key == "codex" else "settings.json"
+    if not any((f / n).exists() for f in folders for n in (name, agent.settings)):
+        return None
+    app = App(agent.label, [f / n for f in folders for n in dict.fromkeys((name, agent.settings)) if (f / n).exists()])
+    policy = ServerPolicy.load(agent.builtin)
+    builtin = Source("built-in tools", agent.builtin, "Bash, apply_patch, web search, …" if agent.key == "codex"
+                     else "read_file, write_file, run_shell_command, web_fetch, …")
+    _fill(builtin, policy, list(policy._exact), bool(creds))
+    app.sources, docs = [builtin], []
+    for folder in folders:
+        doc, problem = app_config(agent, folder)
+        if problem:
+            app.notes.append(_unreadable(folder / name, problem))
+        docs += [(folder / name, doc or {})]
+    servers = {}
+    for path, doc in docs:
+        group = doc.get("mcp_servers" if agent.key == "codex" else "mcpServers")
+        servers.update(group if isinstance(group, dict) else {})
+        if agent.key == "codex":
+            if doc.get("approval_policy") == "never":
+                app.notes.append(f"approval_policy is never ({path}): commands run without asking you")
+            if doc.get("sandbox_mode") == "danger-full-access":
+                app.notes.append(f"sandbox_mode is danger-full-access ({path}): commands can reach the network and any file")
+        else:
+            tools = doc.get("tools") if isinstance(doc.get("tools"), dict) else {}
+            allowed = tools.get("allowed") if isinstance(tools.get("allowed"), list) else []
+            app.auto_approved += [str(t) for t in allowed if re.match(r"run_shell_command|web_fetch|mcp_", str(t))]
+    app.auto_approved += [f"every tool of {n} (trust: true)" for n, s in servers.items()
+                          if isinstance(s, dict) and s.get("trust") is True]
+    app.sources += _servers_to_sources(servers, creds)[0]
+    for folder in folders:
+        path = folder / agent.settings
+        doc, problem = _read_config(path)
+        if problem and agent.key == "codex":
+            app.notes.append(f"couldn't read {path}: {problem}")
+        mode = hook_mode(doc or {})
+        off = _hooks_off(agent, docs, path) if mode else None
+        if off:
+            app.notes.append(f"trifectaguard's hooks are installed in {path} but not running: {off}")
+        elif mode == "monitor":
+            app.notes.append(f"trifectaguard's hooks are in monitor mode ({path}): they log what they would stop and "
+                             f"block nothing. To block: trifectaguard setup --app {agent.key} --enforce")
+        elif mode:
+            app.protected = True
+    if app.protected and agent.key == "gemini":
+        app.notes.append("Gemini CLI runs hooks only in folders you have trusted")
+    elif app.protected:
+        app.notes.append("hooks don't see Codex's hosted web search or text typed into a running command (README, Codex)")
+    return app
+
+
 def discover(home: Path, cwd: Path) -> tuple[list[App], list[str]]:
+    from .agents import APPS
+    from .onboard import hook_mode
     creds = [c for c in CREDENTIAL_FILES if (home / c[2:]).exists()]
     if (cwd / ".env").exists():
         creds.append(str(cwd / ".env"))
@@ -241,9 +333,12 @@ def discover(home: Path, cwd: Path) -> tuple[list[App], list[str]]:
             doc = doc or {}
             if problem:
                 app.notes.append(f"couldn't read {s}: {problem}")
-            hooks = json.dumps(doc.get("hooks") or {})
-            if "trifectaguard hook" in hooks or "src.gateway hook" in hooks:
+            mode = hook_mode(doc)
+            if mode == "enforce":
                 app.protected = True
+            elif mode == "monitor":
+                app.notes.append(f"trifectaguard's hooks are in monitor mode ({s}): they log what they would stop and "
+                                 "block nothing. To block: trifectaguard setup --enforce")
             perms = doc.get("permissions") if isinstance(doc.get("permissions"), dict) else {}
             app.auto_approved += [p for p in perms.get("allow", []) if RISKY_AUTO_APPROVALS.match(p)]
             if perms.get("defaultMode") in ("bypassPermissions", "dontAsk"):
@@ -252,6 +347,11 @@ def discover(home: Path, cwd: Path) -> tuple[list[App], list[str]]:
             app.notes.append("today the only guard is Claude Code's own permission prompt for each Bash/WebFetch "
                              "call; the risk is highest when you approve quickly or auto-approve")
         apps.append(app)
+
+    for agent in APPS.values():
+        found = _agent_app(agent, home, cwd, creds_abs)
+        if found:
+            apps.append(found)
 
     appdata = Path(os.environ.get("APPDATA") or home / "AppData" / "Roaming")
     desktop = next((p for p in (home / "Library/Application Support/Claude/claude_desktop_config.json",  # macOS
@@ -329,7 +429,7 @@ def render(apps: list[App], creds: list[str], color: bool) -> str:
         return f"\033[{code}m{s}\033[0m" if color else s
     lines = [c("1", "trifectaguard scan") + " — could an injected instruction make your AI agents leak data or take actions?", ""]
     if not apps:
-        lines.append("No Claude Code, Claude Desktop, Cursor, Windsurf or VS Code MCP configuration found.")
+        lines.append("No Claude Code, Codex, Gemini CLI, Claude Desktop, Cursor, Windsurf or VS Code MCP configuration found.")
     exposed = 0
     for app in apps:
         status = c("32", "protected by trifectaguard") if app.protected else c("33", "not protected")
@@ -360,7 +460,8 @@ def render(apps: list[App], creds: list[str], color: bool) -> str:
         lines.append("")
     if exposed:
         lines += [c("1", "Protect these flows:"),
-                  "  Claude Code:            trifectaguard hooks-snippet -c hooks.yaml   (see hooks.example.yaml)",
+                  "  Claude Code:            trifectaguard setup",
+                  "  Codex, Gemini CLI:      trifectaguard setup --app codex   (or --app gemini)",
                   "  Claude Desktop/Cursor:  put your servers behind  trifectaguard run -c gateway.yaml",
                   "  Start with  mode: monitor  to see what it would stop before it stops anything."]
     elif any("NOT checked" in n for a in apps for n in a.notes):

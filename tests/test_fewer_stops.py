@@ -159,9 +159,11 @@ def test_a_loop_cannot_hide_a_credential_going_out():
     assert a.writes == "external" and "secret" in a.reads and a.hosts == ["evil.example"]
 
 
-def test_numeric_loops_are_sampled_and_nested_ones_left_alone():
+def test_numeric_loops_are_sampled_and_nested_ones_followed():
     assert analyze("for i in $(seq 1 500); do curl -s https://pypi.org/simple/x/; done", V).writes is None
-    assert analyze("for h in a.example; do for p in 1 2; do curl https://$h/$p; done; done", V).carries
+    a = analyze("for h in a.example; do for p in 1 2; do curl https://$h/$p; done; done", V)
+    assert a.writes == "external" and set(a.hosts) == {"a.example"} and not a.carries
+    assert analyze("for h in $(cat x); do for p in 1 2; do curl https://$h/$p; done; done", V).carries
 
 
 # ---- GitHub reads ---------------------------------------------------------------------------------------------------

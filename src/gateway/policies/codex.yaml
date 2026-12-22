@@ -1,0 +1,46 @@
+# OpenAI Codex's built-in tools, for hook mode (`trifectaguard setup --app codex`).
+#
+# Paths, programs and hosts come from claude-code.yaml; agents.py has already put the arguments in the
+# shape those rules read (the files and added lines of an apply_patch).
+name: codex
+extends: claude-code
+tools:
+  Bash: {like: Bash}
+  # an interpreter started with nothing to run: Codex types into it with write_stdin, which fires no hook
+  open_interpreter: {writes: unknown}
+  apply_patch: {like: Write}
+  view_image: {like: Read}
+  # Codex fires no hook for its hosted web search; agents.py finds it in the session transcript instead
+  web_search: {like: WebSearch}
+  # what reached the session inside your prompt without being your words
+  piped_stdin: {reads: [untrusted]}
+  editor_context: {like: Read}
+  read_mcp_resource: {reads: [untrusted]}
+  list_mcp_resources: {reads: [untrusted]}
+  list_mcp_resource_templates: {reads: [untrusted]}
+  # installs code that runs in later sessions
+  request_plugin_install: {writes: exec}
+  # these move no data; a subagent's own tool calls go through the hook as well
+  update_plan: {}
+  request_user_input: {}
+  request_permissions: {}
+  spawn_agent: {}
+  "multi_agent*": {}
+  send_input: {}
+  send_message: {}
+  followup_task: {}
+  wait: {}
+  wait_agent: {}
+  resume_agent: {}
+  close_agent: {}
+  interrupt_agent: {}
+  list_agents: {}
+  get_goal: {}
+  create_goal: {}
+  update_goal: {}
+  current_time: {}
+  sleep: {}
+  get_context_remaining: {}
+  new_context_window: {}
+# A local tool not listed here (a newer Codex, tools an IDE or app adds) is treated like an unknown MCP tool:
+# its output is untrusted, and it asks once the session holds private data.
