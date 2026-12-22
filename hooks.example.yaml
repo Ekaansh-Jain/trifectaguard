@@ -19,6 +19,13 @@ credentials_after_untrusted: ask       # ask | block
 #   leak check (a plain GET, git push, an inline script, an unlisted MCP tool) asks. Calls that read a credential
 #   themselves, carry a body or $VARIABLE, use nc/ssh/scp/dig, or go to a destination an attacker chose still block.
 
+in_auto_mode: ask                      # ask | quiet   (Claude Code hooks, only while Claude Code is in auto mode)
+#   ask: stop the same calls as in every other mode. In auto mode the prompt replaces the review by Claude Code's own
+#   classifier.
+#   quiet: leave a call to that classifier, except where it won't review it (file edits, a plain `rm`, whatever an allow
+#   rule approves) or can't know what this session does (a key the session read is in the call; the address or command
+#   came from untrusted content; a git remote was changed). Fewer prompts, but the rest is up to the classifier.
+
 bundled_policies: true                 # true | false
 #   true: the Claude desktop app's own interface tools (mcp__ccd_*: task list, panes, chapters) and its browser's
 #   housekeeping (mcp__Claude_Browser__*, mcp__claude-in-chrome__*: tabs, window size, your dev server, localhost)

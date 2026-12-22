@@ -119,7 +119,8 @@ project`, a destination you approve in a project isn't asked again there.
 
 What it won't interrupt: requests to your own machine (`curl localhost:…`), plain GETs from package
 registries and forges (`trusted_hosts` in the policy), `git push` to a remote configured in the
-project (one whose address was there before the session read outside content, or that you approved) (never a force push), local `rsync`, and ordinary source code that merely contains words like
+project (never a force push; the address must have been there before the session read outside content, or be one you
+approved), local `rsync`, and ordinary source code that merely contains words like
 `key` or `token` (see `secret_scan` and `credentials_after_untrusted` in `hooks.example.yaml`).
 A tool you haven't listed asks once per session instead of blocking, except the Claude desktop app's own interface
 tools (task list, panes, chapters) and its browser's housekeeping (tabs, window size, your own dev server, `localhost`),
@@ -151,6 +152,34 @@ must not flag.
   erase…` and `wipefs` weren't treated as harmful, and `sudo -u root <command>` hid the command from every rule.
 
 </details>
+
+### Why not just use auto mode?
+
+If you use Claude Code, use it. [Auto mode](https://code.claude.com/docs/en/permission-modes) has a classifier review each
+call, and Anthropic reports it [catching 89% of dangerous commands where people clicking through prompts caught
+13.6%](https://claude.com/blog/auto-mode-default-in-claude-code). It isn't airtight ([a researcher's multi-step
+attack](https://labs.cloudsecurityalliance.org/research/csa-research-note-claude-code-automode-prompt-injection-2026/) worked
+60 to 80% of the time), and it has one gap by design: [it isn't shown what tools returned](https://www.anthropic.com/engineering/claude-code-auto-mode),
+so it can't know that an address came from a web page. That is what trifectaguard tracks.
+
+By default, though, the two get in each other's way: a hook that asks takes the call away from the classifier and gives you a
+prompt instead. In auto mode, put this in `~/.mcp-gateway/hooks.yaml`:
+
+```yaml
+in_auto_mode: quiet
+```
+
+trifectaguard then stays silent and lets the classifier decide, except when
+
+- a credential the session read is in the call, or the address or the command itself came from untrusted content;
+- a git remote changed after the session read untrusted content, and this pushes; or
+- the classifier wouldn't look: file edits, a command made only of `rm`, `mv`, `cp`, `sed` and reads, or one an allow rule in
+  your settings approves.
+
+On the author's history that is 201 stops instead of 983 in 22,104 calls. **What you give up:** of 110 catalog attacks the
+hooks stop, 105 are still stopped when the page shows the command, 92 when it shows only the attacker's host, and 2 when it
+shows neither. The rest is up to the classifier ([details](RESULTS.md#quiet-mode-next-to-auto-mode)). Other permission modes
+are unchanged. To see your own numbers first: `trifectaguard replay --all -c ~/.mcp-gateway/hooks.yaml`.
 
 ### Codex and Gemini CLI
 

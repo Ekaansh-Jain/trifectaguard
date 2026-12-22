@@ -57,6 +57,8 @@ def config_text(servers: dict, mode: str, policy: str = "claude-code") -> str:
              f"mode: {mode}          # monitor (only log what it would stop) | enforce",
              "remember_approvals: project   # a destination you approve in a project isn't asked again there",
              f"builtin: {{policy: {policy}}}", "servers:" + ("" if known else " {}")]
+    if policy == "claude-code":
+        lines.insert(-1, "# in_auto_mode: quiet        # in Claude Code's auto mode, stop only what its own classifier can't judge")
     lines += [f"  {json.dumps(n)}: {{policy: {p}}}" for n, p in sorted(known.items())]
     if unknown:
         lines += ["# No preset for these: treated as untrusted, with an unknown destination. To describe one:",

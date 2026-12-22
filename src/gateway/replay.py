@@ -44,7 +44,7 @@ def _text(content) -> str:
 
 def events(transcript: Path):
     """Yield hook events (dicts) in the order Claude Code would have fired them."""
-    sid = transcript.stem
+    sid, permissions = transcript.stem, "default"
     for line in transcript.read_text(encoding="utf-8", errors="replace").splitlines():
         try:
             m = json.loads(line)
@@ -52,6 +52,7 @@ def events(transcript: Path):
             continue
         msg, cwd = m.get("message") or {}, m.get("cwd", "")
         content = msg.get("content")
+        permissions = m.get("permissionMode") or permissions
         if m.get("type") == "user":
             if isinstance(content, str):
                 blocks = [{"type": "text", "text": content}]
@@ -68,7 +69,7 @@ def events(transcript: Path):
         elif m.get("type") == "assistant" and isinstance(content, list):
             for b in content:
                 if b.get("type") == "tool_use":
-                    yield {"hook_event_name": "PreToolUse", "session_id": sid, "cwd": cwd,
+                    yield {"hook_event_name": "PreToolUse", "session_id": sid, "cwd": cwd, "permission_mode": permissions,
                            "tool_name": b["name"], "tool_input": b.get("input") or {}, "tool_use_id": b["id"]}
 
 
