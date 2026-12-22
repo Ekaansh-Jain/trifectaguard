@@ -280,7 +280,11 @@ class FlowEngine:
     def approve(self, verdict: Verdict, server: str, tool: str, args: dict | None = None):
         """Remember a user's 'allow for this session' for this tool AND these
         destinations: approving an email to bob must not approve one to mallory.
-        Blocks are never approvable."""
+        Blocks are never approvable. A shell command whose destination can't be read (`git push` from an
+        unknown repository, `sudo reboot`) names nothing to remember, and one yes must not cover the next such
+        command, so it is approved for this call only."""
+        if not self.approval_destinations(server, tool, args) and self.role(server, tool, args or {}).shell:
+            return
         self.approvals.add((server, tool, self._dest_key(self.approval_destinations(server, tool, args))))
 
     def approval_destinations(self, server: str, tool: str, args: dict | None) -> list[str]:
