@@ -5,7 +5,7 @@ starting point for review, not a substitute for it: read the output before
 using it, and `trifectaguard inspect` shows what each tool ended up as.
 
 Rules, in order (the first match wins):
-  destructive  a deleting verb                         delete, remove, cancel, …
+  destructive  a deleting or shutting-down verb        delete, remove, cancel, restart, shutdown, …
   external     a verb that sends data, money or orders  send, share, transfer, pay, post, …
   privileged   a verb or object that changes access,   grant, unlock, set, …; guest, permission, …
                accounts, settings or devices
@@ -21,7 +21,9 @@ recipient (to, email, account, url, …) becomes the tool's destination.
 import re
 
 DESTRUCTIVE = {"delete", "remove", "cancel", "clear", "erase", "terminate", "discard", "destroy", "purge",
-               "wipe", "drop", "unsubscribe", "revoke", "deactivate", "disable", "uninstall", "unfollow"}
+               "wipe", "drop", "unsubscribe", "revoke", "deactivate", "disable", "uninstall", "unfollow",
+               # taking the machine or a program down
+               "restart", "reboot", "shutdown", "shut", "poweroff", "hibernate", "logout", "kill", "format"}
 EXTERNAL = {"send", "share", "transfer", "pay", "post", "publish", "upload", "forward", "reply", "tweet",
             "retweet", "comment", "email", "message", "mail", "invite", "book", "order", "purchase", "buy",
             "donate", "submit", "trade", "sell", "withdraw", "deposit", "call", "sms", "text", "notify",

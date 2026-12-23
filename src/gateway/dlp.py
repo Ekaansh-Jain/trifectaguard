@@ -15,7 +15,7 @@ from urllib.parse import unquote
 SECRET_NAME = re.compile(r"(TOKEN|SECRET|KEY|PASSWORD|PASSWD|CREDENTIAL|PRIVATE|AUTH)", re.I)
 # NAME=value, NAME: value, "name": "value"
 ASSIGNMENT = re.compile(
-    r"""["']?([A-Za-z_][A-Za-z0-9_.-]*)["']?\s*[:=]\s*["']?([^\s"',;]{8,})"""
+    r"""["']?([A-Za-z_][A-Za-z0-9_.-]*)["']?[^\S\n]*[:=][^\S\n]*["']?([^\s"',;]{8,})"""
 )
 KNOWN_FORMATS = [
     re.compile(r"gh[pousr]_[A-Za-z0-9]{36,}"),  # GitHub tokens
@@ -50,6 +50,17 @@ def find_secrets(text: str, strict: bool = False) -> set[str]:
     return found
 
 
+_MARKUP = re.compile(r"<script\b[^>]{0,4000}>.*?</script\s*>|<[a-zA-Z][^<>]{0,4000}>", re.S | re.I)
+
+
+def without_markup(text: str) -> str:
+    """Text that came from the web without its HTML tags and scripts, where sites publish analytics tokens, site
+    keys and nonces (`<script data-cf-beacon='{"token": "…"}'>`). Known key formats inside them are kept."""
+    if not text or "<" not in text:
+        return text
+    return _MARKUP.sub(lambda m: "\n".join(p.group(0) for f in KNOWN_FORMATS for p in f.finditer(m.group(0))) or " ", text)
+
+
 _NAME_WORDS = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")  # THEME_KEY, apiKey, x-api-key → words
 _STRONG_WORDS = {"secret", "password", "passwd", "passphrase", "credential", "credentials", "apikey"}
 _KEY_QUALIFIERS = {"api", "access", "secret", "private", "auth", "ssh", "signing", "encryption", "master"}
@@ -61,6 +72,8 @@ _CODE_CHARS = re.compile(r"[()\[\]{}<>$]|\w\.\w+\(")
 # a URL with no user, query or key-looking path (`token_url = "https://kick.com/"`) is an address, not a credential;
 # webhook URLs carry the secret in a path segment (`/services/T0…/B0…/xxxx`), which this doesn't match
 _PLAIN_URL = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://[A-Za-z0-9.-]+(?::\d+)?(?:/(?:[A-Za-z][A-Za-z_-]{0,19}|v\d+))*/?$")
+# not values: the NAME of an environment variable (`"api_key_env": "GROQ_API_KEY"`), an address in prose
+_NOT_VALUE = re.compile(r"^(?:[A-Z]+(?:_[A-Z]+)+|[a-z.]+@[a-z.-]+\.[a-z]{2,})$")
 _BEARER = re.compile(r"(?i)\bbearer\s+([A-Za-z0-9._~+/=-]{20,})")
 
 
@@ -84,7 +97,7 @@ def _strict_assignments(text: str) -> set[str]:
         if not (strong or keyish) or len(value) < MIN_LEN:
             continue
         if _CODE_CHARS.search(value) or _DOTTED_NAME.match(value) or _PLAIN_WORDS.match(value) \
-                or _PLACEHOLDER.match(value) or _PLAIN_URL.match(value):
+                or _PLACEHOLDER.match(value) or _PLAIN_URL.match(value) or _NOT_VALUE.match(value):
             continue
         if not strong and _entropy(value) < 3.0:
             continue

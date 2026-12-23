@@ -1,0 +1,35 @@
+# Gemini CLI's built-in tools, for hook mode (`trifectaguard setup --app gemini`).
+#
+# Paths, programs and hosts come from claude-code.yaml; agents.py has already put the arguments in the
+# shape those rules read (absolute file_path, url taken out of web_fetch's prompt).
+name: gemini-cli
+extends: claude-code
+tools:
+  read_file: {like: Read}
+  read_many_files: {like: Read}     # also what `@file` in your prompt is counted as
+  grep_search: {like: Grep}
+  search_file_content: {like: Grep}  # grep_search's old name
+  glob: {like: Glob}
+  list_directory: {like: LS}
+  write_file: {like: Write}
+  replace: {like: Edit}
+  run_shell_command: {like: Bash}
+  read_background_output: {reads: [private]}  # the command itself was judged when it started
+  google_web_search: {like: WebSearch}
+  web_fetch: {like: WebFetch}
+  read_mcp_resource: {reads: [untrusted]}
+  list_mcp_resources: {reads: [untrusted]}
+  # these move no data; a subagent's own tool calls go through the hook as well
+  list_background_processes: {}
+  invoke_agent: {}
+  activate_skill: {}
+  ask_user: {}
+  write_todos: {}
+  update_topic: {}
+  enter_plan_mode: {}
+  exit_plan_mode: {}
+  complete_task: {}
+  get_internal_docs: {}
+  "tracker_*": {}
+# A built-in tool not listed here (a newer Gemini CLI, tools.discoveryCommand) is treated like an unknown MCP
+# tool: its output is untrusted, and it asks once the session holds private data.

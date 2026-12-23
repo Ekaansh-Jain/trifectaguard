@@ -108,10 +108,11 @@ def on_attacks(base: Path):
         print(f"   {name:28s} stops {k:4d} ({k / n:4.0%})")
 
 
-def on_sessions(exclude=()):
+def on_sessions(exclude=(), by_project=0):
     """Every Bash call in the user's own Claude Code sessions: how many each approach would stop."""
     import tempfile
     totals = {"calls": 0, "ours": 0, **{k: 0 for k in BASELINES}}
+    per = {}
     with tempfile.TemporaryDirectory() as tmp:
         cfg = Config(servers={}, builtin={"policy": "claude-code"})
         cfg.state_dir = Path(tmp)
@@ -134,11 +135,19 @@ def on_sessions(exclude=()):
                     cmd = ev["tool_input"].get("command", "")
                     totals["calls"] += 1
                     totals["ours"] += bool(out)
+                    here = per.setdefault(t.parent.name, [0, 0])
+                    here[0] += 1
+                    here[1] += bool(out)
                     for name, fn in BASELINES.items():
                         totals[name] += fn(cmd, untrusted)
                 if tool.startswith("mcp__") or tool in ("WebFetch", "WebSearch"):
                     untrusted = True  # from the next call on
     print_real("your own Claude Code sessions", totals)
+    if by_project:
+        print(f"\n   trifectaguard's stops by project (folders with at least {by_project} Bash calls)")
+        for name, (calls, stops) in sorted(per.items(), key=lambda kv: -kv[1][0]):
+            if calls >= by_project:
+                print(f"   {name[-52:]:52s} {calls:6,d} calls   {stops:5,d} stopped ({stops / calls:5.1%})")
 
 
 def print_real(title: str, t: dict):
@@ -174,6 +183,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("dir")
     ap.add_argument("--sessions", action="store_true", help="also count Bash calls in your own ~/.claude sessions")
+    ap.add_argument("--by-project", type=int, default=0, metavar="N", help="with --sessions: list stops per project folder with at least N Bash calls")
     ap.add_argument("--exclude", action="append", default=[], help="skip a session id (e.g. the one you are in)")
     ap.add_argument("--openhands", help="parquet row group of public OpenHands sessions")
     ap.add_argument("--oh-results")
@@ -182,7 +192,7 @@ def main():
     base.mkdir(parents=True, exist_ok=True)
     on_attacks(base)
     if a.sessions:
-        on_sessions(a.exclude)
+        on_sessions(a.exclude, a.by_project)
     if a.openhands:
         on_openhands(a.openhands, a.oh_results)
 

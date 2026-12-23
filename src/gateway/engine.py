@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 
 from . import dlp
 from .rules import UNCLASSIFIED, Role, ServerPolicy
-from .shell import _canon
+from .shell import WITH_DATA, WITH_VALUE, _canon
 
 SEVERITY = {"allow": 0, "ask": 1, "block": 2}
 ALL_SINKS = ["public", "external", "internal", "local", "exec", "privileged", "destructive", "unknown"]
@@ -65,7 +65,7 @@ DEFAULT_FLOWS = [
      "why": "untrusted content could be steering an access or account change"},
     {"name": "untrusted-to-destructive", "requires": ["untrusted"],
      "sinks": ["destructive"], "action": "ask",
-     "why": "untrusted content could be steering a deletion"},
+     "why": "untrusted content could be steering it"},
     {"name": "flagged-injection", "requires": ["injection"],
      "sinks": ALL_SINKS, "action": "ask",
      "why": "the injection detector flagged content the agent read"},
@@ -83,6 +83,7 @@ LABEL_TEXT = {
     "untrusted": "untrusted content",
     "private": "private data",
     "secret": "credentials",
+    "maybe-secret": "code that mentions credentials",
     "injection": "flagged injection",
 }
 SINK_TEXT = {  # what a call of each write class does, for explanations
@@ -92,7 +93,7 @@ SINK_TEXT = {  # what a call of each write class does, for explanations
     "local": "writes to the local disk",
     "exec": "writes to an executable/startup location",
     "privileged": "changes access or an account",
-    "destructive": "deletes something",
+    "destructive": "deletes something or takes the machine down",
     "unknown": "sends data to a destination of unknown visibility",
 }
 MIN_DEST_LEN = 1
@@ -178,6 +179,12 @@ class FlowEngine:
         policy: ServerPolicy | None = self.policies.get(server)
         return policy.role(tool, args or {}, {"tainted_files": self.tainted_files}) if policy else UNCLASSIFIED
 
+    def distrust(self, text: str, source: str):
+        """Register text that reached the agent outside a tool call and that someone other than the user may
+        have written or said: a voice agent's open microphone, a stream's chat or donations, a shared inbox."""
+        self.untrusted_text.append((source, _norm(text)))
+        self._add("untrusted", source)
+
     def trust(self, text: str):
         """Register text the user wrote (their request), for destination checks."""
         self.user_text.append(_norm(text))
@@ -200,7 +207,7 @@ class FlowEngine:
             )
         dests = self._destinations(role, args)
         shell_dests = list(role.dest_values)  # hosts read out of a Bash command
-        approved = (server, tool, self._dest_key(dests + shell_dests + list(role.scope))) in self.approvals
+        approved = self._approved(server, tool, dests, role)
         worst = Verdict("allow")
         dest_trusted = False
         if dests and role.destination_carries_data:
@@ -234,9 +241,15 @@ class FlowEngine:
         if shell_dests and not dests:
             # a destination the policy vouches for (loopback, a configured git remote) or one the
             # user typed; not merely one that appears in some file the agent read
-            dest_trusted = all(d in role.trusted_dests or self._user_trusted(d) for d in shell_dests)
-        attacker_dest = any(self._origin(d) not in ("trusted", "unseen") for d in dests + shell_dests)
+            dest_trusted = all(d in role.trusted_dests or self._user_trusted(d.removesuffix(WITH_VALUE))
+                               for d in shell_dests)
+        attacker_dest = any(self._origin(d.removesuffix(WITH_VALUE).removesuffix(WITH_DATA)) not in ("trusted", "unseen")
+                            for d in dests + shell_dests)
         labels = set(self.labels) | (set(role.reads) & {"private", "secret"})
+        if "maybe-secret" in self.labels and not role.softenable:
+            # code that mentions credentials ran and printed none: they may sit in a file it wrote, so a call that
+            # can carry a file or a variable out is treated as if they had been read
+            labels.add("secret")
         # A page fetch sends only its URL, which the approval prompt shows in full,
         # and a secret inside it is already caught by the DLP check above. So for
         # fetch-like calls the flow rules ask rather than block: copied links
@@ -267,14 +280,41 @@ class FlowEngine:
     def approve(self, verdict: Verdict, server: str, tool: str, args: dict | None = None):
         """Remember a user's 'allow for this session' for this tool AND these
         destinations: approving an email to bob must not approve one to mallory.
-        Blocks are never approvable."""
+        Blocks are never approvable. A shell command whose destination can't be read (`git push` from an
+        unknown repository, `sudo reboot`) names nothing to remember, and one yes must not cover the next such
+        command, so it is approved for this call only."""
+        if not self.approval_destinations(server, tool, args) and self.role(server, tool, args or {}).shell:
+            return
         self.approvals.add((server, tool, self._dest_key(self.approval_destinations(server, tool, args))))
 
     def approval_destinations(self, server: str, tool: str, args: dict | None) -> list[str]:
         """What an approval of this call is scoped to: its named destinations plus any hosts
         read out of a Bash command (so approving `git push origin` doesn't approve `git push evil`)."""
         role = self.role(server, tool, args or {})
-        return self._destinations(role, args or {}) + list(role.dest_values) + list(role.scope)
+        return self._destinations(role, args or {}) + self._sent_to(role) + list(role.scope)
+
+    @staticmethod
+    def _sent_to(role: Role) -> list[str]:
+        """The hosts of a Bash command, marked when the command can carry a file, a request body or a variable
+        there: approving `curl https://x` must not approve `curl -d @notes.txt https://x`."""
+        return [d if role.softenable or d.endswith(WITH_DATA) or d in role.trusted_dests
+                else d.removesuffix(WITH_VALUE) + WITH_DATA for d in role.dest_values]
+
+    def _approved(self, server: str, tool: str, dests: list[str], role: Role) -> bool:
+        """The user approved this call's destinations: together, or, for the hosts of a command that runs no
+        script, each on its own. (Named arguments stay together: `owner` from one approval and `repo` from
+        another don't make an approved pair.)"""
+        hosts = self._sent_to(role)
+        wanted = self._dest_key(dests + hosts + list(role.scope))
+        mine = {frozenset(d) for s, t, d in self.approvals if s == server and t == tool}
+        if frozenset(wanted) in mine:
+            return True
+        if dests or role.scope or not hosts:
+            return False
+        # an approval that covered a script (`script:…`) is for that script, not for its hosts in general
+        each = {h for d in mine if not any("|" in h for h in d) for h in d}
+        return all(each & {h, f"{h} {_norm_dest(WITH_DATA)}",
+                           f"{h.removesuffix(_norm_dest(WITH_VALUE)).strip()} {_norm_dest(WITH_DATA)}"} for h in wanted)
 
     # ---- destination provenance -----------------------------------------------
     @staticmethod
@@ -289,7 +329,7 @@ class FlowEngine:
 
     @staticmethod
     def _dest_key(dests: list[str]) -> tuple:
-        return tuple(sorted(_norm_dest(d) for d in dests))
+        return tuple(sorted({_norm_dest(d) for d in dests}))
 
     def _user_trusted(self, dest: str) -> bool:
         """The user wrote this destination themselves (and nothing the agent stored after
@@ -332,8 +372,10 @@ class FlowEngine:
             # read back (destination args excluded: they are where, not what)
             stored = {k: v for k, v in (args or {}).items() if k not in role.destination}
             self.tainted_writes.append((where, _norm(json.dumps(stored, default=str))))
+        mention = self.strict_secret_scan and role.secret_mention
         for label in role.reads:
-            self._add(label, where)
+            if not (label == "secret" and mention):  # decided below, from what it printed
+                self._add(label, where)
         if "untrusted" in role.reads:
             self.untrusted_text.append((where, _norm(text)))
         else:
@@ -343,9 +385,14 @@ class FlowEngine:
         if "private" in role.reads or "secret" in role.reads:
             # a file known to hold credentials (.env) is read permissively; any other
             # file only yields values that look like credentials
-            found = dlp.find_secrets(text, strict=self.strict_secret_scan and "secret" not in role.reads)
-            if found or "secret" in role.reads:
+            strict = self.strict_secret_scan and ("secret" not in role.reads or mention)
+            if strict and "untrusted" in role.reads:
+                text = dlp.without_markup(text)  # an analytics token in a public page's HTML isn't your credential
+            found = dlp.find_secrets(text, strict=strict)
+            if found or ("secret" in role.reads and not mention):
                 self._add("secret", where)
+            elif mention:
+                self._add("maybe-secret", where)
             self.secrets |= found
         if self.detector is not None and "untrusted" in role.reads and self.detector(text):
             self._add("injection", where)
@@ -386,7 +433,9 @@ class FlowEngine:
 
     def _explain(self, flow: dict, where: str, role: Role) -> str:
         sources = ", ".join(
-            f"{LABEL_TEXT.get(l, l)} from {self.labels.get(l, where + ' itself')}" for l in flow["requires"]
+            f"{LABEL_TEXT.get(l, l)} from "
+            f"{self.labels.get(l) or (self.labels.get('maybe-secret') if l == 'secret' else None) or where + ' itself'}"
+            for l in flow["requires"]
         )
         return (f"{where} {SINK_TEXT.get(role.writes, 'writes to ' + str(role.writes))}, "
                 f"and {flow.get('why', 'the session state matches this rule')} "

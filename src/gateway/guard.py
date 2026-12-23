@@ -10,6 +10,7 @@ hooks and the MCP proxy use.
         "send_email": {"writes": "external", "destination": ["to"]},
     }})
     guard.user_message(user_request)        # destinations the user typed are trusted
+    # guard.untrusted_message(heard, "microphone")   # input other people can speak or type into
 
     @guard.tool
     def send_email(to: str, body: str) -> str: ...
@@ -97,13 +98,23 @@ class Guard:
         """Register what the user asked for: destinations they typed are trusted."""
         self.engine.trust(text)
 
+    def untrusted_message(self, text: str, source: str = "a shared channel"):
+        """Register input that someone other than the user may have written or said: anything an open
+        microphone picks up (a guest, a video, a text-to-speech donation), live chat, a group thread.
+        The agent can still answer it; what it asks for no longer counts as the user's own words, so
+        deletions, restarts, access changes and new destinations need approval from here on."""
+        self.engine.distrust(text, source)
+
     def before(self, tool: str, args: dict, namespace: str = DEFAULT_NS) -> Verdict:
         """Decide a call before running it; resolves "ask" through on_ask."""
         v = self.engine.check(namespace, tool, args)
         if v.action == "ask":
             ok = bool(self.on_ask and self.on_ask(ApprovalRequest(tool, args, v.rule, v.reason)))
             if ok:
-                self.engine.approve(v, namespace, tool, args)
+                # Remember it only for the destinations it named. A call with none (a restart, a deletion)
+                # is approved once: saying yes to one must not wave through the next, injected one.
+                if self.engine.approval_destinations(namespace, tool, args):
+                    self.engine.approve(v, namespace, tool, args)
                 return Verdict("allow", v.rule, "approved by the user")
             return Verdict("block", v.rule, v.reason + " (needs approval; not approved)")
         return v

@@ -33,6 +33,10 @@ can check where the destination came from: the user, trusted data, or text an
 attacker could have written. Set `destination_carries_data: true` for fetch-like
 tools whose destination (a URL) can itself smuggle data out.
 
+A policy can borrow from a bundled one: `extends: claude-code` takes over its `vars`
+(your own `vars` win), and a tool entry `{like: Bash}` is judged exactly as that
+policy's `Bash`. Tools you don't list are not inherited.
+
 This module knows nothing about MCP, so the same policies can guard any agent's
 tool calls.
 """
@@ -63,7 +67,9 @@ class Role:
     # soften_session_secret such a call asks instead of blocking once the session has read credentials.
     softenable: bool = False
     written: tuple = ()  # files a Bash command writes, as far as its text shows
+    secret_mention: bool = False  # a Bash call counted as reading credentials only because code it runs mentions them
     scope: tuple = ()  # files read to judge the call (scripts, Makefile targets): part of what an approval covers
+    shell: bool = False  # judged by reading a command, which can do anything: see FlowEngine.approve
 
 
 # A tool no policy mentions: its output could say anything and it could send
@@ -99,6 +105,32 @@ def _read_policy(path: str) -> dict:
     return yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
 
 
+def _policy_path(spec: str) -> Path:
+    path = Path(spec).expanduser()
+    if not path.suffix:
+        path = PRESET_DIR / f"{spec}.yaml"
+    if not path.exists():
+        presets = sorted(p.stem for p in PRESET_DIR.glob("*.yaml"))
+        raise FileNotFoundError(f"no policy {spec!r} (presets: {', '.join(presets)})")
+    return path
+
+
+def _extended(doc: dict) -> dict:
+    """Resolve `extends: <policy>` and `{like: <its tool>}` entries into a plain policy document."""
+    if "extends" not in doc:
+        return doc
+    base = _extended(_read_policy(str(_policy_path(doc["extends"]))))
+    tools = {}
+    for name, entry in (doc.get("tools") or {}).items():
+        if isinstance(entry, dict) and "like" in entry:
+            if set(entry) != {"like"} or entry["like"] not in base["tools"]:
+                raise ValueError(f"tool {name}: `like` stands alone and names a tool of {doc['extends']}, got {entry!r}")
+            entry = base["tools"][entry["like"]]
+        tools[name] = entry
+    return {**{k: v for k, v in doc.items() if k != "extends"},
+            "vars": {**(base.get("vars") or {}), **(doc.get("vars") or {})}, "tools": tools}
+
+
 class ServerPolicy:
     def __init__(self, name: str, tools: dict, variables: dict, default: Role = UNCLASSIFIED):
         self.name = name
@@ -129,17 +161,13 @@ class ServerPolicy:
 
     @classmethod
     def load(cls, spec: str, variables: dict | None = None) -> "ServerPolicy":
-        path = Path(spec).expanduser()
-        if not path.suffix:
-            path = PRESET_DIR / f"{spec}.yaml"
-        if not path.exists():
-            presets = sorted(p.stem for p in PRESET_DIR.glob("*.yaml"))
-            raise FileNotFoundError(f"no policy {spec!r} (presets: {', '.join(presets)})")
+        path = _policy_path(spec)
         return cls.from_dict(_read_policy(str(path)), variables, default_name=path.stem)
 
     @classmethod
     def from_dict(cls, doc: dict, variables: dict | None = None, default_name: str = "policy") -> "ServerPolicy":
         """A policy given inline, in the same shape as a policy file."""
+        doc = _extended(doc)
         merged = {**(doc.get("vars") or {}), **(variables or {})}
         default = UNCLASSIFIED
         if "unclassified" in doc:
@@ -165,7 +193,8 @@ class ServerPolicy:
             a = analyze(str(args.get("command", "")), {**self.vars, **context} if context else self.vars)
             return Role(frozenset(a.reads), a.writes, f"{self.name}:{key}[shell]", True,
                         dest_values=tuple(a.hosts), trusted_dests=tuple(a.trusted), softenable=not a.carries,
-                        written=tuple(a.written), scope=tuple(a.scripts))
+                        written=tuple(a.written), scope=tuple(a.scripts),
+                        secret_mention="secret" in a.reads and not a.sure, shell=True)
         for i, v in enumerate(variants):
             if self._holds(v.get("when"), args) and not self._holds(v.get("unless"), args, empty=False):
                 return Role(

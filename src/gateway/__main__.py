@@ -6,6 +6,13 @@ CLI for the MCP flow-control gateway.
   python -m src.gateway inspect -c gateway.yaml         # how is every tool classified?
   python -m src.gateway repin -c gateway.yaml [--server github]
 
+Try it (offline, no keys, nothing real runs):
+  python -m src.gateway demo
+
+Protect Claude Code (or Codex, Gemini CLI), and undo it:
+  python -m src.gateway setup [--app codex|gemini] [--enforce] [--project]
+  python -m src.gateway uninstall [--app codex|gemini] [--project]
+
 Audit this machine (read-only; no config needed):
   python -m src.gateway scan [--json]
   python -m src.gateway replay [--all] [--since DAYS] [--share] [--json]   # how often would it have stepped in on past Claude Code sessions?
@@ -32,7 +39,9 @@ import sys
 from contextlib import AsyncExitStack
 from pathlib import Path
 
+from .agents import APPS, app_dir, hooks_block
 from .config import Config, ConfigError
+from .onboard import without_ours
 
 ROOT = Path(__file__).resolve().parents[2]  # the checkout, when run as src.gateway
 
@@ -62,13 +71,17 @@ def _shell_path(path) -> str:
     return '"' + re.sub(r'(["$`\\])', r"\\\1", p) + '"'
 
 
-def hooks_snippet(config_path: str) -> dict:
-    """The settings.json "hooks" block that runs hook mode for every tool."""
+def hooks_snippet(config_path: str, app=None) -> dict:
+    """The settings.json "hooks" block that runs hook mode for every tool. app: an agents.App, or None for Claude Code."""
     config_path = Path(config_path).expanduser().resolve()
     package = __package__ or "src.gateway"
     command = f"{_shell_path(sys.executable)} -m {package} hook -c {_shell_path(config_path)}"
+    if app:
+        command += f" --app {app.key}"
     if package.startswith("src."):  # running from a checkout rather than an installed package
         command = f"cd {_shell_path(ROOT)} && {command}"
+    if app:
+        return hooks_block(app, command, _shell_path(config_path))
     handler = [{"type": "command", "command": command, "timeout": 30}]
     return {"hooks": {
         "UserPromptSubmit": [{"hooks": handler}],
@@ -77,13 +90,8 @@ def hooks_snippet(config_path: str) -> dict:
     }}
 
 
-def _ours(handler: dict) -> bool:
-    cmd = str(handler.get("command", ""))
-    return " hook -c " in cmd and ("trifectaguard" in cmd or "src.gateway" in cmd)
-
-
-def write_hooks(settings: Path, snippet: dict) -> str:
-    """Merge trifectaguard's hooks into a Claude Code settings file: other
+def write_hooks(settings: Path, snippet: dict, reload: str = "Restart Claude Code (or open /hooks) to load them.") -> str:
+    """Merge trifectaguard's hooks into a settings file: other
     settings and other hooks stay, an earlier trifectaguard entry is replaced
     (so running this twice changes nothing), and the old file is kept as .bak."""
     doc = {}
@@ -99,21 +107,57 @@ def write_hooks(settings: Path, snippet: dict) -> str:
         settings.with_name(settings.name + ".bak").write_text(text, encoding="utf-8")
     hooks = doc.setdefault("hooks", {})
     for event, groups in snippet["hooks"].items():
-        kept = []
-        for g in hooks.get(event) or []:
-            if isinstance(g, dict) and isinstance(g.get("hooks"), list):
-                g = {**g, "hooks": [h for h in g["hooks"] if not (isinstance(h, dict) and _ours(h))]}
-                if not g["hooks"]:
-                    continue
-            kept.append(g)
-        hooks[event] = kept + groups
+        hooks[event] = without_ours(hooks.get(event)) + groups
     settings.parent.mkdir(parents=True, exist_ok=True)
     tmp = settings.with_name(settings.name + ".tmp")
     tmp.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
     tmp.replace(settings)
     backup = " (previous version: " + settings.name + ".bak)" if settings.with_name(settings.name + ".bak").exists() else ""
-    return (f"trifectaguard hooks written to {settings}{backup}.\n"
-            f"Restart Claude Code (or open /hooks) to load them.")
+    return f"trifectaguard hooks written to {settings}{backup}.\n{reload}"
+
+
+def _settings(project: bool, app=None) -> Path:
+    if app:
+        return (Path.cwd() / app.home if project else app_dir(app, Path.home())) / app.settings
+    return (Path.cwd() if project else Path.home()) / ".claude" / "settings.json"
+
+
+def setup(mode: str | None, project: bool, config: str | None = None, app=None):
+    """One command from installed to running in Claude Code, or in `app` (an agents.App)."""
+    from .onboard import app_servers, claude_servers, config_text, ephemeral, set_mode, try_hook
+    if ephemeral():
+        raise ConfigError("this is a temporary copy (uvx / pipx run), and the hooks need one that stays. Install it, "
+                          "then run setup again:\n  uv tool install trifectaguard     (or: pipx install trifectaguard)")
+    # a config per app: switching one to blocking doesn't switch the others
+    path = Path(config or f"~/.mcp-gateway/{app.key if app else 'hooks'}.yaml").expanduser().resolve()
+    if path.exists():
+        changed = set_mode(path, mode) if mode else False
+        print(f"config:  {path}  (already there; " + (f"mode is now {mode})" if changed else "left as it is)"))
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        servers = app_servers(app, Path.home(), Path.cwd()) if app else claude_servers(Path.home(), Path.cwd())
+        path.write_text(config_text(servers, mode or "monitor", app.builtin if app else "claude-code"), encoding="utf-8")
+        print(f"config:  {path}")
+    cfg = Config.load_checked(path)
+    snippet = hooks_snippet(path, app)
+    if app and (cfg.builtin or {}).get("policy", "claude-code") == "claude-code":
+        raise ConfigError(f"{path} is a Claude Code config; {app.label} needs its own, with builtin: {{policy: {app.builtin}}}")
+    for event in app.events if app else ["PreToolUse"]:
+        command = snippet["hooks"][event][0]["hooks"][0]["command"]
+        problem = try_hook(command, cfg, event, "run_shell_command" if app and app.key == "gemini" else "Bash")
+        if problem:
+            raise ConfigError(f"the hook doesn't run on this machine, so nothing was added to "
+                              f"{app.label if app else 'Claude Code'}: {problem}")
+    print("hooks:   " + (write_hooks(_settings(project, app), snippet, app.reload) if app
+                         else write_hooks(_settings(project), snippet)))
+    flag = (f" --app {app.key}" if app else "") + (" --project" if project else "")
+    if cfg.mode == "monitor":
+        print(f"\nIt is WATCHING, NOT BLOCKING: what it would have stopped goes to {cfg.state_dir / 'audit.jsonl'}.\n"
+              + ("" if app else "  see what that would have been on your past sessions:  trifectaguard replay --all\n") +
+              f"  start blocking:                                       trifectaguard setup --enforce{flag}")
+    else:
+        print("\nIt is BLOCKING. To only watch instead: trifectaguard setup --monitor" + flag)
+    print(f"  remove it:                                            trifectaguard uninstall{flag}")
 
 
 async def server_tools(cfg: Config, only: str | None) -> list:
@@ -187,6 +231,17 @@ def _main():
             stream.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(prog="trifectaguard" if not (__package__ or "").startswith("src.") else "python -m src.gateway")
     sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("demo", help="see it stop three injections (offline, nothing real runs)")
+    st = sub.add_parser("setup", help="protect Claude Code, Codex or Gemini CLI: writes a config and adds the hooks")
+    how = st.add_mutually_exclusive_group()
+    how.add_argument("--enforce", dest="mode", action="store_const", const="enforce", help="block and ask")
+    how.add_argument("--monitor", dest="mode", action="store_const", const="monitor",
+                     help="only log what it would stop (the default for a new config)")
+    st.add_argument("-c", "--config", help="config file (default ~/.mcp-gateway/hooks.yaml, or codex.yaml / gemini.yaml; an existing one is kept)")
+    un = sub.add_parser("uninstall", help="take the hooks out again (your config and logs stay)")
+    for p in (st, un):
+        p.add_argument("--project", action="store_true", help="only this project (.claude/settings.json here)")
+        p.add_argument("--app", choices=["claude", *APPS], default="claude", help="which app (default: claude, for Claude Code)")
     scan = sub.add_parser("scan", help="read-only audit of the AI apps on this machine")
     scan.add_argument("--json", action="store_true")
     rp = sub.add_parser("replay", help="run past Claude Code sessions through the hooks (read-only)")
@@ -208,9 +263,11 @@ def _main():
         if name == "draft-policy":
             p.add_argument("--server", help="server in the config to draft for (default: those without a policy)")
             p.add_argument("--tools", help="JSON file of tool definitions instead of a running server")
+        if name in ("hook", "hooks-snippet"):
+            p.add_argument("--app", choices=["claude", *APPS], default="claude")
         if name == "hooks-snippet":
-            p.add_argument("--write", nargs="?", const="~/.claude/settings.json", metavar="SETTINGS",
-                           help="merge into a Claude Code settings file (default ~/.claude/settings.json; "
+            p.add_argument("--write", nargs="?", const="", metavar="SETTINGS",
+                           help="merge into a settings file (default: the app's own, such as ~/.claude/settings.json; "
                                 "use .claude/settings.json for one project), keeping a .bak copy")
         if name == "approvals":
             p.add_argument("--clear", action="store_true")
@@ -222,7 +279,23 @@ def _main():
         argv, command = argv[:i], argv[i + 1:]
     args = ap.parse_args(argv)
     args.command = command
+    app = APPS.get(getattr(args, "app", None))  # None: Claude Code
 
+    if args.cmd == "demo":
+        from .demo import run
+        text, good = run(color=sys.stdout.isatty())
+        print(text)
+        sys.exit(0 if good else 1)
+    if args.cmd == "setup":
+        setup(args.mode, args.project, args.config, app)
+        return
+    if args.cmd == "uninstall":
+        from .onboard import remove_hooks
+        settings = _settings(args.project, app)
+        print(f"removed trifectaguard's hooks from {settings} (previous version: {settings.name}.bak). "
+              f"Restart {app.label if app else 'Claude Code'}."
+              if remove_hooks(settings) else f"no trifectaguard hooks in {settings}")
+        return
     if args.cmd == "scan":
         from .scan import main as scan_main
         sys.exit(scan_main(as_json=args.json))
@@ -247,15 +320,19 @@ def _main():
         path = args.config or os.environ.get("MCP_GATEWAY_CONFIG")
         if not path:
             sys.exit("need -c CONFIG (or MCP_GATEWAY_CONFIG)")
-        if args.cmd == "hook":
+        if args.cmd == "hook" and app:
+            from .agents import main as agent_main
+            agent_main(path, app)
+        elif args.cmd == "hook":
             from .hook import main as hook_main
             hook_main(path)
         else:
             Config.load_checked(path)  # fail now, not on the first tool call
-            if args.write:
-                print(write_hooks(Path(args.write).expanduser(), hooks_snippet(path)))
+            if args.write is not None:
+                target = Path(args.write).expanduser() if args.write else _settings(False, app)
+                print(write_hooks(target, hooks_snippet(path, app), *([app.reload] if app else [])))
             else:
-                print(json.dumps(hooks_snippet(path), indent=2))
+                print(json.dumps(hooks_snippet(path, app), indent=2))
         return
 
     if args.cmd == "draft-policy":
@@ -280,12 +357,20 @@ def _main():
         print(report(cfg))
         return
     if args.cmd == "approvals":
-        from .hook import ProjectApprovals
+        from .hook import ProjectApprovals, preview
         store = ProjectApprovals(cfg)
         if args.clear:
             store.clear(args.project)
             print(f"cleared remembered approvals for {args.project or 'all projects'}")
             return
+        for path in sorted((cfg.state_dir / "sessions").glob("*.json"), key=lambda p: p.stat().st_mtime):
+            try:
+                asks = json.loads(path.read_text(encoding="utf-8")).get("asks") or {}
+            except ValueError:
+                continue
+            for code, (server, tool, call, _) in asks.items():
+                print(f"stopped, to allow it reply in that session:  approve {code}   ({server}, session {path.stem})\n"
+                      f"  {preview(tool, call)}")
         data = store.load()
         for project, items in data.items():
             if args.project and project != args.project:
