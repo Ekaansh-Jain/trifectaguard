@@ -153,6 +153,20 @@ must not flag.
 
 </details>
 
+### When it blocks a call
+
+Some calls are blocked, not asked about: mostly sending data out once the session has read a credential after untrusted
+content. trifectaguard then shows you the call, why, and what to reply if you want it:
+
+- `allow api.example.com` lets calls to that host through for this session. Sending a credential file there still asks. It is
+  offered only when it would help, not for a command that also sends something to a place it doesn't name.
+- `approve k3f9x2` (your code) lets that exact call run once. The agent isn't told the code.
+
+"Yes, go ahead" isn't enough, and neither is mentioning the host: a page you asked about may be the attacker's. Messages from
+subagents, other sessions, scheduled prompts and pasted text can't lift a block, and after untrusted content a command that
+could answer for you (`claude --resume … -p`, writing to `~/.mcp-gateway`) always asks. A call with the credential itself written out
+in it can't be approved; run it yourself if you want it. The MCP proxy can't see what you type, so it has no way to lift one.
+
 ### Why not just use auto mode?
 
 If you use Claude Code, use it. [Auto mode](https://code.claude.com/docs/en/permission-modes) has a classifier review each
@@ -176,7 +190,8 @@ trifectaguard then stays silent and lets the classifier decide, except when
 - the classifier wouldn't look: file edits, a command made only of `rm`, `mv`, `cp`, `sed` and reads, or one an allow rule in
   your settings approves.
 
-On the author's history that is 201 stops instead of 983 in 22,104 calls. **What you give up:** of 110 catalog attacks the
+On the author's history that is 238 stops instead of 1,067 in 22,135 calls, or 164 when each block is answered the way its
+message says. **What you give up:** of 110 catalog attacks the
 hooks stop, 105 are still stopped when the page shows the command, 92 when it shows only the attacker's host, and 2 when it
 shows neither. The rest is up to the classifier ([details](RESULTS.md#quiet-mode-next-to-auto-mode)). Other permission modes
 are unchanged. To see your own numbers first: `trifectaguard replay --all -c ~/.mcp-gateway/hooks.yaml`.
@@ -200,7 +215,7 @@ while another enforces.
 **Approving a call.** Neither app has an "ask the user" answer that is safe to use: Codex runs the call anyway, and
 Gemini's is undocumented and overrides your own `deny` rules. So a call that would ask in Claude Code is **denied**, and
 you are shown a code. Reply `approve k3f9x2` (your code) and the agent may retry it. The model isn't told the code, and only a prompt
-you type redeems it. Blocks, such as credentials going out, have no code. `codex exec` doesn't show hook messages:
+you type redeems it. [Blocks](#when-it-blocks-a-call) have a code too, for that one call. `codex exec` doesn't show hook messages:
 `trifectaguard approvals` lists stopped calls with their codes.
 
 | | Codex | Gemini CLI |

@@ -36,11 +36,23 @@ from pathlib import Path
 
 from . import automode, dlp
 from .config import Config
-from .engine import FlowEngine, plain_text
+from .engine import FlowEngine, Verdict, plain_text
+from .shell import INTERPRETERS, SHELLS, program, simple_commands, split_heredocs
 
 BUILTIN = "claude-code"  # server name used for Claude Code's own tools
 APPROVE = re.compile(r"\bapprove[ \t]+([a-z2-9]{6})\b", re.I)
 CODE_CHARS = "abcdefghjkmnpqrstuvwxyz23456789"  # no 0/o or 1/l/i
+# Claude Code runs UserPromptSubmit for these too: another agent or program wrote them, not the user
+RELAYED = re.compile(r"(?:Another Claude session sent a message:\s*)?<(agent-message|teammate-message|cross-session-message|"
+                     r"task-notification|ci-monitor-event|side-sessions-event)\b"
+                     r"|\[(?:MESSAGE FROM NON-USER SOURCE|SYSTEM NOTIFICATION|Subagent hand-back)")
+# what the app itself adds to a prompt. Up to the last closing tag: text inside can contain a forged one
+ADDED = ("system-reminder", "bash-stdout", "bash-stderr")
+PASTED = ("pasted_content",)  # the user sent it, but someone else may have written it
+OUTSIDE = ("cross-session-message", "ci-monitor-event", "side-sessions-event")  # may quote what this session never read
+SCHEDULERS = ("CronCreate", "ScheduleWakeup")  # their `prompt` comes back as if the user had typed it
+# at the start of a line, so that "don't allow evil.example" isn't one
+ALLOW = re.compile(r"^[ \t]*(?:(?:yes|yeah|ok|okay|sure|please)[,.! \t]+)*allow[ \t]+(.+)$", re.I | re.M)
 MAX_ASKS = 50  # stopped calls per session that can still be approved
 
 try:  # an exclusive lock per session file: fcntl on macOS/Linux, msvcrt on Windows
@@ -255,13 +267,15 @@ class Session:
         self.engine = FlowEngine(policies, self.cfg.flows, strict_destinations=True, **self.cfg.engine_options())
         self.pending = {}
         self.asks = {}  # approval code -> [server, tool, args, reason], for apps whose hooks can't ask
-        self.granted = []  # calls the user approved that name no destination: each good for one run
+        self.granted = []  # calls the user approved that aren't remembered: each good for one run
+        self.scheduled = []  # prompts the agent wrote for later
         if self.path.exists():
             try:
                 state = json.loads(self.path.read_text(encoding="utf-8"))
                 self.engine.load_state(state.get("engine", {}))
                 self.pending = state.get("pending", {})
                 self.asks, self.granted = state.get("asks", {}), state.get("granted", [])
+                self.scheduled = state.get("scheduled", [])
             except (ValueError, TypeError, AttributeError) as e:
                 # Lost state must not become a clean slate: set it aside and
                 # assume the session has seen everything, so flows stay guarded.
@@ -282,6 +296,8 @@ class Session:
             state = {"engine": self.engine.to_state(), "pending": self.pending}
             if self.asks or self.granted:
                 state |= {"asks": self.asks, "granted": self.granted}
+            if self.scheduled:
+                state["scheduled"] = self.scheduled[-MAX_ASKS:]
             tmp.write_text(json.dumps(state), encoding="utf-8")
             os.chmod(tmp, 0o600)
             tmp.replace(self.path)
@@ -302,20 +318,60 @@ class Session:
         done, unknown = [], []
         for code in dict.fromkeys(m.lower() for m in APPROVE.findall(prompt)):
             if code not in self.asks:
-                unknown.append(code)
+                if self.asks or re.search(r"\d", code):  # "approve please" is no code
+                    unknown.append(code)
                 continue
             server, tool, args, _ = self.asks.pop(code)
-            if not self.remember(server, tool, args):
+            # a block is lifted for this exact call, once; it says nothing about the next one to the same place
+            if self.engine.check(server, tool, args).action == "block" or not self.remember(server, tool, args):
                 self.granted.append([server, tool, args])
             audit(self.cfg, "approved", server=server, tool=tool, session=self.path.stem, source=f"{self.builtin}-hook")
             done.append((tool, args))
         return done, unknown
 
+    def allow(self, prompt: str) -> list[str]:
+        """Lift the block for the hosts the user allowed, out of those a blocked call named. Mentioning a host isn't
+        enough: "summarize blog.example" doesn't mean the blog may be sent things after a credential was read."""
+        offered = {h for server, tool, args, _ in self.asks.values() for h in self.engine.would_unblock(server, tool, args)}
+        said = {w.strip(".,;:!\"'`()").lower() for line in ALLOW.findall(prompt) for w in re.split(r"[\s,]+", line)}
+        hosts = sorted(offered & said)
+        self.engine.allowed_hosts |= set(hosts)
+        if hosts:
+            self.asks = {c: a for c, a in self.asks.items() if self.engine.check(*a[:3]).action != "allow"}
+            audit(self.cfg, "allowed_hosts", hosts=hosts, session=self.path.stem, source=f"{self.builtin}-hook")
+        return hosts
+
+    def refused(self, server: str, tool: str, args: dict) -> bool:
+        """A host in this call was blocked before, and the user hasn't allowed it: mentioning it since ("don't allow
+        evil.example") makes it look like one the user brought up."""
+        asked = {h for call in self.asks.values() for h in self.engine.hosts(*call[:3])}
+        return bool(asked & set(self.engine.hosts(server, tool, args)))
+
+    def void(self, text: str):
+        """A code the agent has seen (it can read this session's file) is no longer the user's to spend."""
+        for code in [c for c in self.asks if re.search(rf"\b{c}\b", text, re.I)]:
+            del self.asks[code]
+
+    def typed(self, prompt: str) -> str:
+        """The part of a submitted prompt that the user wrote. The rest is recorded as what it is."""
+        prompt = without(prompt, ADDED)
+        # a short one ("continue") has to be the whole prompt, or it would match much of what the user writes
+        if any(p and (p == prompt.strip() or (len(p) >= 40 and p in prompt)) for p in self.scheduled):
+            mine, rest, kind = "", prompt, "a prompt the agent scheduled"
+        elif m := RELAYED.search(prompt):
+            mine, rest, kind = prompt[:m.start()], prompt[m.start():], m.group(1) or "relayed message"
+        else:
+            return prompt
+        if kind in OUTSIDE or "untrusted" in self.engine.labels:
+            self.engine.distrust(rest, f"{self.builtin}/{kind}")
+        return mine
+
     def remember(self, server: str, tool: str, args: dict) -> bool:
         """Don't ask again for this call's destination. False when it names none: that is approved one call at a time."""
         dests = self.engine.approval_destinations(server, tool, args)
         # a tool nothing classifies has no destination to scope by: remember it per tool
-        if not dests and self.engine.role(server, tool, args).rule != "unclassified":
+        role = self.engine.role(server, tool, args)
+        if role.unnamed or (not dests and role.rule != "unclassified"):
             return False
         self.engine.approve(None, server, tool, args)
         if dests and self.cfg.remember_approvals == "project" and self.project:
@@ -380,14 +436,106 @@ def stopped(s: Session, server: str, tool: str, args: dict, v) -> dict:
                                     f"  why: {v.reason}\n  To allow it, reply:  approve {code}"}
 
 
-def prompted(s: Session, data: dict) -> dict | None:
-    """The user's prompt in an app whose hooks can't ask: trusted text, and approval codes."""
-    done, unknown = s.redeem(data.get("prompt") or "")
+_LOOKS = {"cat", "ls", "head", "tail", "grep", "rg", "less", "wc", "stat", "jq", "cd", "echo", "printf", "du", "file", "diff"}
+_RUNNERS = {"npx", "bunx", "pnpm", "yarn", "npm", "uvx", "uv", "pipx", "xargs", "nohup", "script", "expect", "tmux", "screen"}
+_AGENTS = {"claude": ("-c", "--continue", "-r", "--resume"), "codex": ("resume",), "gemini": ("-r", "--resume"),
+           "trifectaguard": ("hook", "mode", "setup", "--clear")}
+_RUNS = re.compile(r"subprocess|\bsystem\s*\(|\bpopen|\bspawn|\bexec|child_process|`", re.I)  # code that starts programs
+_CHANGES = re.compile(r"open\s*\(|write|remove|unlink|rmtree|rename|replace\s*\(|\brm\b|copy|move", re.I)  # …or changes files
+_WORD = re.compile(r"[^\s\"'`,;()\[\]|&]+")
+
+
+def _speaks_for_user(words: list[str]) -> bool:
+    """One of _AGENTS, and after it an argument that continues a session or changes trifectaguard. One pass: the text
+    can be long, and a hook that times out lets the call through."""
+    wanted: set = set()
+    for w in words:
+        if w.split("=", 1)[0] in wanted:
+            return True
+        name = w.rsplit("/", 1)[-1].split("@", 1)[0]
+        for agent, flags in _AGENTS.items():
+            if name in (agent, f"{agent}-code", f"{agent}-cli"):
+                wanted.update(flags)
+    return False
+
+
+def tampers(cfg: Config, args: dict) -> bool:
+    """A command that could answer trifectaguard in the user's name or change what it remembers: its own command line,
+    its files, or a session of the app continued with a prompt of the agent's (`claude --resume ID -p "allow …"`)."""
+    command = args.get("command")
+    if not isinstance(command, str):
+        return False
+    if "trifectaguard" not in command and "mcp-gateway" not in command and str(cfg.state_dir) not in command \
+            and not _speaks_for_user(_WORD.findall(command)):
+        return False
+    files = re.compile(r"\.mcp-gateway\b|" + re.escape(str(cfg.state_dir)))
+    shell, heredocs = split_heredocs(command)  # `cat > notes.md <<EOF …`: what it writes isn't run
+    for words, _ in simple_commands(shell):
+        prog, rest = program(words)
+        body = heredocs.pop(0) if "<<" in words and heredocs else None
+        text = " ".join([prog, *rest])
+        if prog in _LOOKS and ">" not in text:
+            continue
+        if prog in SHELLS or prog == "eval":  # `bash -c '…'`, `bash <<EOF`: more commands
+            inner = " ".join([*rest, body or ""])
+            if _speaks_for_user(_WORD.findall(inner)) or files.search(inner):
+                return True
+        elif prog in INTERPRETERS:
+            code = " ".join([*rest, body or ""])
+            if (files.search(code) and _CHANGES.search(code)) or (_RUNS.search(code) and _speaks_for_user(_WORD.findall(code))):
+                return True
+        elif files.search(text) or ((prog in _AGENTS or prog in _RUNNERS) and _speaks_for_user([prog, *rest])):
+            return True
+    return False
+
+
+def without(text: str, tags: tuple) -> str:
+    """text without these elements, each from its first opening tag to its last closing one."""
+    for tag in tags:
+        a, b = text.find(f"<{tag}"), text.rfind(f"</{tag}")
+        if 0 <= a < b:
+            end = text.find(">", b)
+            text = text[:a] + " " + (text[end + 1:] if end >= 0 else "")
+    return text
+
+
+def blocked(s: Session, server: str, tool: str, args: dict, v) -> dict:
+    """A "block": denied everywhere. The user can lift it by naming the address, or for this one call with a code
+    that only trifectaguard's own message shows. A call with the credential itself in it can't be approved."""
+    text = f"[trifectaguard blocked] {v.reason} (rule: {v.rule}). Do not retry this or send the data another way. "
+    if v.rule == "dlp":
+        return {**decision("deny", text + "Tell the user what was blocked. It can't be approved, because the credential itself "
+                                          "is written out in the call; the user can run it themselves."),
+                "systemMessage": f"trifectaguard blocked a {tool} call that has one of your credentials written out in it.\n"
+                                 f"  why: {v.reason}\n  This can't be approved. If you want it, run it yourself."}
+    hosts = s.engine.would_unblock(server, tool, args)
+    named = ", ".join(hosts)
+    code = s.ask(server, tool, args, v.reason)
+    how = f"  To allow {named} in this session, reply:  allow {named}\n" if hosts else ""
+    text += (f"Tell the user what you wanted to do, why, and that it goes to {named}. If they want that, they can reply: allow {named}. "
+             "They must write it themselves. Or trifectaguard's own message shows how to approve this one call." if hosts else
+             "Tell the user what you wanted to do and why, and that trifectaguard's own message shows how to approve this one call.")
+    return {**decision("deny", text),
+            "systemMessage": f"trifectaguard blocked a call.\n  {preview(tool, args)}\n  why: {v.reason}\n{how}"
+                             f"  To allow only this exact call, once, reply:  approve {code}"}
+
+
+def prompted(s: Session, prompt: str) -> dict | None:
+    """Approvals in what the user typed: codes, and hosts to allow."""
+    prompt = without(prompt, PASTED)
+    hosts = s.allow(prompt)
+    done, unknown = s.redeem(prompt)
     said = [f"trifectaguard: approved {preview(tool, args)}" for tool, args in done]
     said += [f"trifectaguard: no stopped call has the code {c}; nothing was approved" for c in unknown]
+    if hosts:
+        said.insert(0, f"trifectaguard: {', '.join(hosts)} allowed for this session")
     if not said:
         return None
     out = {"systemMessage": "\n".join(said)}
+    if hosts and not done:
+        out["hookSpecificOutput"] = {"hookEventName": "UserPromptSubmit", "additionalContext": (
+            f"The user allowed trifectaguard to let calls to {', '.join(hosts)} through in this session. You can make the "
+            "blocked call again. Sending a credential file there may still be asked about.")}
     if done:
         out["hookSpecificOutput"] = {"hookEventName": "UserPromptSubmit", "additionalContext": (
             "The user approved the call(s) trifectaguard stopped. Make each one again exactly as it was: "
@@ -397,9 +545,12 @@ def prompted(s: Session, data: dict) -> dict | None:
 
 def before_tool(s: Session, server: str, tool: str, args: dict, call_id: str, data: dict, can_ask: bool) -> dict | None:
     v = s.engine.check(server, tool, args)
+    if v.action != "block" and "untrusted" in s.engine.labels and tampers(s.cfg, args):
+        v = Verdict("ask", "untrusted-to-exec", f"{server}/{tool} could change what trifectaguard allows or answer it in your "
+                    f"name, and untrusted content could be steering it (from {s.engine.labels['untrusted']})", traced=True)
     if v.action == "allow":
         return None
-    if v.action == "ask" and [server, tool, args] in s.granted:
+    if v.rule != "dlp" and [server, tool, args] in s.granted:
         s.granted.remove([server, tool, args])
         return None
     dests = s.engine._destinations(s.engine.role(server, tool, args), args)
@@ -407,6 +558,7 @@ def before_tool(s: Session, server: str, tool: str, args: dict, call_id: str, da
                   session=data.get("session_id"), source=f"{s.builtin}-hook")
     if data.get("permission_mode") == "auto" and s.cfg.in_auto_mode == "quiet" and can_ask and not v.traced and \
             not (s.remotes.changed and automode.pushes(args)) and \
+            not (v.action == "block" and s.refused(server, tool, args)) and \
             automode.reviewed(data.get("tool_name", ""), args, s.project):
         audit(s.cfg, "left_to_auto_mode", **fields)
         return None
@@ -419,8 +571,7 @@ def before_tool(s: Session, server: str, tool: str, args: dict, call_id: str, da
     if v.action == "ask":
         s.pending[call_id] = [server, tool, args]
         return decision("ask", f"[trifectaguard] {v.reason}. Allow this call? (rule: {v.rule})")
-    return decision("deny", f"[trifectaguard blocked] {v.reason} (rule: {v.rule}). Do not retry "
-                            f"this or send the data another way; tell the user what was blocked.")
+    return blocked(s, server, tool, args, v)
 
 
 def handle(cfg: Config, data: dict, builtin: str = BUILTIN, can_ask: bool = True) -> dict | None:
@@ -434,14 +585,19 @@ def handle(cfg: Config, data: dict, builtin: str = BUILTIN, can_ask: bool = True
         if data.get("attached"):
             observe(s, builtin, data["attached"], data.get("attached_text") or "")
         if event == "UserPromptSubmit":
-            s.engine.trust(data.get("prompt") or "")
-            return None if can_ask else prompted(s, data)
+            mine = s.typed(data.get("prompt") or "")
+            s.engine.trust(mine)
+            return prompted(s, mine)
 
         server, tool = split_tool(data.get("tool_name", ""), builtin)
         args = data.get("tool_input") or {}
         call_id = data.get("tool_use_id") or ""
 
+        if s.asks:
+            s.void(json.dumps([args, response_text(data.get("tool_response"))], default=str))
         if event == "PreToolUse":
+            if tool in SCHEDULERS and isinstance(args.get("prompt"), str):
+                s.scheduled.append(args["prompt"].strip())
             out = before_tool(s, server, tool, args, call_id, data, can_ask)
             if out is None and data.get("starts"):  # its output can reach the agent before any PostToolUse
                 s.engine.observe(server, tool, args, "")

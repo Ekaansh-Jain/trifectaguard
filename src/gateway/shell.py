@@ -282,6 +282,8 @@ def inspect_python(code: str, network_modules: list[str], commands: list | None 
         tree = ast.parse(code)
     except (SyntaxError, ValueError):
         return "unparsed"
+    except (MemoryError, RecursionError):  # nested too deep for the parser
+        return "dynamic"
     script = commands is not None
     opaque_modules = SCRIPT_DYNAMIC_MODULES if script else DYNAMIC_MODULES
     net = {m.split(".")[0] for m in network_modules}
@@ -427,6 +429,9 @@ class Analysis(NamedTuple):
     # "secret" in reads for certain (a credential file named, the environment dumped), not only because code
     # that runs mentions one (`process.env.X`, "keychain"): see FlowEngine.observe
     sure: bool = False
+    # some part sends data, or may, and nothing says where: `curl https://known.example; nc $H 80`. The hosts that are
+    # named don't speak for it.
+    unnamed: bool = False
 
 
 def _url_host(arg: str) -> str | None:
@@ -666,7 +671,11 @@ def _fold(base: Analysis, inner: Analysis | None) -> Analysis:
         writes = inner.writes
     return Analysis(base.reads | inner.reads, writes, base.hosts + inner.hosts, base.trusted + inner.trusted,
                     base.carries or inner.carries, base.written + inner.written, base.scripts + inner.scripts,
-                    base.sure or inner.sure)
+                    base.sure or inner.sure, _unnamed(base) or _unnamed(inner))
+
+
+def _unnamed(a: Analysis) -> bool:
+    return a.unnamed or (a.writes in ("external", "unknown") and not a.hosts)
 
 
 def _isabs(path: str) -> bool:
@@ -1156,7 +1165,7 @@ def _without_long_strings(code: str) -> str:
     import ast
     try:
         tree = ast.parse(code)
-    except (SyntaxError, ValueError):
+    except (SyntaxError, ValueError, MemoryError, RecursionError):
         return code
 
     class Blank(ast.NodeTransformer):
@@ -1520,30 +1529,34 @@ def analyze(command: str, v: dict, _depth: int = 0) -> Analysis:
     command = _unroll_loops(command)
     reads, writes = {"private"}, "local"
     hosts, trusted, scripts = [], [], []
-    carries = sure = False
+    carries = sure = unnamed = False
+    outward, counted = False, 0  # the command being read sends something itself; hosts known before it, or from inside it
 
-    def worse(w):
-        nonlocal writes
+    def worse(w, itself=True):
+        nonlocal writes, outward
         writes = w if RANK[w] > RANK[writes] else writes
+        outward = outward or (itself and w in ("external", "unknown"))
 
     def merge(inner: Analysis | None):
-        nonlocal carries, sure
+        nonlocal carries, sure, unnamed, counted
         if inner is None:
             return
         sure = sure or inner.sure
+        unnamed = unnamed or _unnamed(inner)
         reads.update(inner.reads)
         hosts.extend(inner.hosts)
+        counted += len(inner.hosts)
         trusted.extend(inner.trusted)
         scripts.extend(inner.scripts)
         carries = carries or inner.carries
         if inner.writes:
-            worse(inner.writes)
+            worse(inner.writes, itself=False)
 
     secret_globs = [g.lower() for g in v.get("secret_paths", [])]
     command, heredocs = split_heredocs(command)
     if "/dev/tcp/" in command or "/dev/udp/" in command:  # not in a heredoc body: that is data (a test file, a README)
         worse("external")
-        carries = True
+        carries = unnamed = True
     cmds = []
     for words, piped in simple_commands(command):
         cmds.append((words, piped, heredocs.pop(0) if "<<" in words and heredocs else None))
@@ -1581,7 +1594,10 @@ def analyze(command: str, v: dict, _depth: int = 0) -> Analysis:
     one_chain = not re.search(r"[;\n|()`]|(?<!&)&(?!&)", command)  # only `&&`: every `cd` before a command worked
     new_remotes: dict[str, str | None] = {}  # remotes this command adds or repoints before it pushes
     assigns: dict[str, str] = {}  # `S=/tmp/x;` on a line of its own, for `rm -rf $S/venv` after it
-    for words, piped, body in cmds:
+    for words, piped, body in [*cmds, ([], False, None)]:
+        if outward and len(hosts) == counted:
+            unnamed = True  # the command before this one
+        outward, counted = False, len(hosts)
         prog, args = program(words)
         if words and all(ASSIGNMENT.match(w) for w in words):
             for w in words:
@@ -1778,4 +1794,4 @@ def analyze(command: str, v: dict, _depth: int = 0) -> Analysis:
                         merge(line)  # the guard's "unknown" stand-in
             merge(_guarded(_script_run, words, prog, args, {**mentioned, **written}, vv, _depth, set(mentioned) - set(written)))
     return Analysis(reads, None if writes == "local" else writes, hosts, trusted, carries,
-                    tuple(_canon(_resolve(t, v) or t) for t in {**mentioned, **written}), tuple(scripts), sure)
+                    tuple(_canon(_resolve(t, v) or t) for t in {**mentioned, **written}), tuple(scripts), sure, unnamed)

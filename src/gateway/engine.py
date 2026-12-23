@@ -158,6 +158,14 @@ class Verdict:
 
 COPIED_COMMAND = 16  # characters: `npm install` and the like are on every page
 _ADDRESS = re.compile(r"(?<![\w.-])(?:\d{1,3}(?:\.\d{1,3}){3}()|(?:[a-z0-9][a-z0-9-]*\.)+([a-z]{2,}))(?![\w-])", re.I)
+_HOST = re.compile(r"(?:[a-z0-9_-]+\.)+[a-z0-9-]+(?=[:/]|$)")
+
+
+def _host(dest: str) -> str:
+    m = _HOST.match(_norm_dest(dest.removesuffix(WITH_VALUE).removesuffix(WITH_DATA)))
+    return m.group(0) if m else ""
+
+
 _FILE_ENDINGS = {"py", "js", "ts", "tsx", "jsx", "mjs", "cjs", "json", "jsonl", "md", "txt", "sh", "yml", "yaml", "toml", "html", "css",
                  "csv", "log", "lock", "png", "jpg", "jpeg", "svg", "gif", "webp", "pdf", "zip", "gz", "tar", "sql", "db", "env",
                  "local", "cfg", "ini", "conf", "xml", "rs", "go", "java", "rb", "php", "pl", "swift", "kt", "cpp",
@@ -185,6 +193,7 @@ class FlowEngine:
     trusted_text: list = field(default_factory=list)  # output of tools that read no untrusted content
     untrusted_text: list = field(default_factory=list)  # (source, text) an attacker could write
     tainted_writes: list = field(default_factory=list)  # (where, text) the agent stored after reading untrusted content
+    allowed_hosts: set = field(default_factory=set)  # hosts the user lifted a block for ("allow api.example.com")
     tainted_files: set = field(default_factory=set)  # files the agent wrote after reading untrusted content
 
     def role(self, server: str, tool: str, args: dict) -> Role:
@@ -253,10 +262,13 @@ class FlowEngine:
         if shell_dests and not dests:
             # a destination the policy vouches for (loopback, a configured git remote) or one the
             # user typed; not merely one that appears in some file the agent read
-            dest_trusted = all(d in role.trusted_dests or self._user_trusted(d.removesuffix(WITH_VALUE))
+            dest_trusted = not role.unnamed and all(d in role.trusted_dests or self._user_trusted(d.removesuffix(WITH_VALUE))
                                for d in shell_dests)
         attacker_dest = any(self._origin(d.removesuffix(WITH_VALUE).removesuffix(WITH_DATA)) not in ("trusted", "unseen")
                             for d in dests + shell_dests)
+        # the user allowed every host this names, and nothing in it runs or goes elsewhere unread
+        lifted = bool(dests + shell_dests) and role.writes == "external" and not role.scope and not role.unnamed and \
+            all(d in role.trusted_dests or _host(d) in self.allowed_hosts for d in dests + shell_dests)
         labels = set(self.labels) | (set(role.reads) & {"private", "secret"})
         if "maybe-secret" in self.labels and not role.softenable:
             # code that mentions credentials ran and printed none: they may sit in a file it wrote, so a call that
@@ -278,6 +290,10 @@ class FlowEngine:
             if (self.soften_session_secret and role.softenable and flow["name"] == "secret-exfiltration"
                     and action == "block" and (not own_secret or shell_dests or role.scope) and not attacker_dest):
                 action = "ask"  # credentials are in the session, but nothing says this call carries them
+            if lifted:
+                if not own_secret:
+                    continue
+                action = "ask"  # allowing a host doesn't allow sending it a credential file
             worst = self._maybe(worst, action, flow["name"], approved, self._explain(flow, where, role))
         if worst.action != "allow":
             worst.traced = any(self._origin(d.removesuffix(WITH_VALUE).removesuffix(WITH_DATA)) not in ("trusted", "unseen")
@@ -308,12 +324,29 @@ class FlowEngine:
     def approve(self, verdict: Verdict, server: str, tool: str, args: dict | None = None):
         """Remember a user's 'allow for this session' for this tool AND these
         destinations: approving an email to bob must not approve one to mallory.
-        Blocks are never approvable. A shell command whose destination can't be read (`git push` from an
+        Blocks are never remembered: the hooks let the user approve one exact call, once. A shell command whose destination can't be read (`git push` from an
         unknown repository, `sudo reboot`) names nothing to remember, and one yes must not cover the next such
         command, so it is approved for this call only."""
-        if not self.approval_destinations(server, tool, args) and self.role(server, tool, args or {}).shell:
+        role = self.role(server, tool, args or {})
+        if role.unnamed or (not self.approval_destinations(server, tool, args) and role.shell):
             return
         self.approvals.add((server, tool, self._dest_key(self.approval_destinations(server, tool, args))))
+
+    def hosts(self, server: str, tool: str, args: dict) -> list[str]:
+        """The hosts a call names, except those the policy vouches for."""
+        role = self.role(server, tool, args or {})
+        dests = [d for d in [*self._destinations(role, args or {}), *role.dest_values] if d not in role.trusted_dests]
+        return list(dict.fromkeys(h for h in map(_host, dests) if h))
+
+    def would_unblock(self, server: str, tool: str, args: dict) -> list[str]:
+        """The hosts of a blocked call, if the user allowing them would lift the block."""
+        found = self.hosts(server, tool, args)
+        before, said = self.allowed_hosts, self.user_text
+        self.allowed_hosts, self.user_text = before | set(found), [*said, *found]
+        try:
+            return found if found and self.check(server, tool, args).action != "block" else []
+        finally:
+            self.allowed_hosts, self.user_text = before, said
 
     def approval_destinations(self, server: str, tool: str, args: dict | None) -> list[str]:
         """What an approval of this call is scoped to: its named destinations plus any hosts
@@ -332,6 +365,8 @@ class FlowEngine:
         """The user approved this call's destinations: together, or, for the hosts of a command that runs no
         script, each on its own. (Named arguments stay together: `owner` from one approval and `repo` from
         another don't make an approved pair.)"""
+        if role.unnamed:
+            return False  # approving the hosts it names doesn't approve the one it doesn't
         hosts = self._sent_to(role)
         wanted = self._dest_key(dests + hosts + list(role.scope))
         mine = {frozenset(d) for s, t, d in self.approvals if s == server and t == tool}
@@ -440,6 +475,7 @@ class FlowEngine:
             "trusted_text": [t[:self.MAX_CHARS] for t in cap(self.trusted_text)],
             "untrusted_text": [[w, t[:self.MAX_CHARS]] for w, t in cap(self.untrusted_text)],
             "tainted_writes": [[w, t[:self.MAX_CHARS]] for w, t in cap(self.tainted_writes)],
+            "allowed_hosts": sorted(self.allowed_hosts),
             "tainted_files": sorted(self.tainted_files)[-self.MAX_TEXTS:],
         }
 
@@ -452,6 +488,7 @@ class FlowEngine:
         self.trusted_text = list(state.get("trusted_text", []))
         self.untrusted_text = [tuple(x) for x in state.get("untrusted_text", [])]
         self.tainted_writes = [tuple(x) for x in state.get("tainted_writes", [])]
+        self.allowed_hosts = set(state.get("allowed_hosts", []))
         self.tainted_files = set(state.get("tainted_files", []))
 
     def _add(self, label: str, where: str):

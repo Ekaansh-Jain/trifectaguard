@@ -69,6 +69,7 @@ class Role:
     written: tuple = ()  # files a Bash command writes, as far as its text shows
     secret_mention: bool = False  # a Bash call counted as reading credentials only because code it runs mentions them
     scope: tuple = ()  # files read to judge the call (scripts, Makefile targets): part of what an approval covers
+    unnamed: bool = False  # part of a Bash command sends data somewhere it doesn't say: see Analysis.unnamed
     shell: bool = False  # judged by reading a command, which can do anything: see FlowEngine.approve
 
 
@@ -194,7 +195,7 @@ class ServerPolicy:
             return Role(frozenset(a.reads), a.writes, f"{self.name}:{key}[shell]", True,
                         dest_values=tuple(a.hosts), trusted_dests=tuple(a.trusted), softenable=not a.carries,
                         written=tuple(a.written), scope=tuple(a.scripts),
-                        secret_mention="secret" in a.reads and not a.sure, shell=True)
+                        secret_mention="secret" in a.reads and not a.sure, unnamed=a.unnamed, shell=True)
         for i, v in enumerate(variants):
             if self._holds(v.get("when"), args) and not self._holds(v.get("unless"), args, empty=False):
                 return Role(
