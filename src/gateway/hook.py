@@ -34,7 +34,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import dlp
+from . import automode, dlp
 from .config import Config
 from .engine import FlowEngine, plain_text
 
@@ -162,6 +162,7 @@ class KnownRemotes:
         self.hosts = _remote_hosts(text)
         self.now, self.tracked = _addresses(self.root, text) if self.root else ({}, set())
         self.seen = self._load().get(str(self.root), {}) if self.now else {}
+        self.changed = set()  # remotes that aren't trusted, once trusted() has decided
 
     def _load(self) -> dict:
         try:
@@ -175,6 +176,7 @@ class KnownRemotes:
         ok = {n for n, address in self.now.items() if self.seen.get(n, {}).get(address, clean)}
         out = {n: h for n, h in self.hosts.items() if n in ok}
         out[""] = out.get("origin") if self.tracked <= ok else None
+        self.changed = set(self.now) - ok
         return out
 
     def record(self, clean: bool):
@@ -403,6 +405,11 @@ def before_tool(s: Session, server: str, tool: str, args: dict, call_id: str, da
     dests = s.engine._destinations(s.engine.role(server, tool, args), args)
     fields = dict(server=server, tool=tool, rule=v.rule, reason=v.reason, destinations=dests,
                   session=data.get("session_id"), source=f"{s.builtin}-hook")
+    if data.get("permission_mode") == "auto" and s.cfg.in_auto_mode == "quiet" and can_ask and not v.traced and \
+            not (s.remotes.changed and automode.pushes(args)) and \
+            automode.reviewed(data.get("tool_name", ""), args, s.project):
+        audit(s.cfg, "left_to_auto_mode", **fields)
+        return None
     if s.cfg.mode == "monitor":
         audit(s.cfg, f"would_{v.action}", **fields)
         return None

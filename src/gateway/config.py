@@ -36,6 +36,10 @@ class Config:
     # Policies bundled for well-known first-party MCP servers you did not configure (the Claude desktop app's
     # own interface tools, its browser). True | False. A server you list yourself always wins.
     bundled_policies: bool = True
+    # Hooks, while Claude Code runs in auto mode. A hook's "ask" there replaces the review by Claude Code's own
+    # classifier with a prompt. "ask": stop what every mode stops | "quiet": leave a call to the classifier unless
+    # it won't review it or can't know what this session does (see automode.py)
+    in_auto_mode: str = "ask"
     flows: list = field(default_factory=lambda: list(DEFAULT_FLOWS))
     detector: dict | None = None
     builtin: dict | None = None  # hooks only: policy for Claude Code's own tools (Read, Bash, …)
@@ -50,7 +54,7 @@ class Config:
         cfg = cls(servers=doc.get("servers") or {}, base_dir=path.parent)
         cfg.state_dir = Path(os.path.expandvars(doc.get("state_dir", str(cfg.state_dir)))).expanduser()
         for key in ("mode", "ask_fallback", "on_tool_change", "detector", "strict_links", "builtin",
-                    "remember_approvals", "secret_scan", "credentials_after_untrusted", "bundled_policies"):
+                    "remember_approvals", "secret_scan", "credentials_after_untrusted", "bundled_policies", "in_auto_mode"):
             if key in doc:
                 setattr(cfg, key, doc[key])
         if "flows" in doc:
@@ -78,7 +82,8 @@ class Config:
     def validate(self):
         choices = {"mode": ("enforce", "monitor"), "ask_fallback": ("block", "allow"),
                    "on_tool_change": ("block", "warn"), "remember_approvals": ("session", "project"),
-                   "secret_scan": ("strict", "permissive"), "credentials_after_untrusted": ("ask", "block")}
+                   "secret_scan": ("strict", "permissive"), "credentials_after_untrusted": ("ask", "block"),
+                   "in_auto_mode": ("ask", "quiet")}
         for key, allowed in choices.items():
             if getattr(self, key) not in allowed:
                 raise ValueError(f"{key} must be {' or '.join(allowed)}, not {getattr(self, key)!r}")

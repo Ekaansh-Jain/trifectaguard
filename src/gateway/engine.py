@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 
 from . import dlp
 from .rules import UNCLASSIFIED, Role, ServerPolicy
-from .shell import WITH_DATA, WITH_VALUE, _canon
+from .shell import WITH_DATA, WITH_VALUE, _canon, simple_commands, split_heredocs
 
 SEVERITY = {"allow": 0, "ask": 1, "block": 2}
 ALL_SINKS = ["public", "external", "internal", "local", "exec", "privileged", "destructive", "unknown"]
@@ -151,6 +151,18 @@ class Verdict:
     action: str  # allow | ask | block
     rule: str = ""
     reason: str = ""
+    # rests on where something came from, which can't be seen in the call: a credential the session read is in it,
+    # or its destination was found only in untrusted content
+    traced: bool = False
+
+
+COPIED_COMMAND = 16  # characters: `npm install` and the like are on every page
+_ADDRESS = re.compile(r"(?<![\w.-])(?:\d{1,3}(?:\.\d{1,3}){3}()|(?:[a-z0-9][a-z0-9-]*\.)+([a-z]{2,}))(?![\w-])", re.I)
+_FILE_ENDINGS = {"py", "js", "ts", "tsx", "jsx", "mjs", "cjs", "json", "jsonl", "md", "txt", "sh", "yml", "yaml", "toml", "html", "css",
+                 "csv", "log", "lock", "png", "jpg", "jpeg", "svg", "gif", "webp", "pdf", "zip", "gz", "tar", "sql", "db", "env",
+                 "local", "cfg", "ini", "conf", "xml", "rs", "go", "java", "rb", "php", "pl", "swift", "kt", "cpp",
+                 "out", "tmp", "bak", "app", "exe", "whl", "ipynb", "parquet", "mp4", "mp3", "wav", "map", "vue", "scss", "git", "bin", "gguf",
+                 "safetensors", "onnx", "npy", "plist", "sock"}  # some are also real domain endings: those are missed here
 
 
 @dataclass
@@ -203,7 +215,7 @@ class FlowEngine:
             return Verdict(
                 "block", "dlp",
                 f"{where} would send a credential the session read from "
-                f"{self.labels.get('secret', 'a private source')}",
+                f"{self.labels.get('secret', 'a private source')}", traced=True,
             )
         dests = self._destinations(role, args)
         shell_dests = list(role.dest_values)  # hosts read out of a Bash command
@@ -267,7 +279,23 @@ class FlowEngine:
                     and action == "block" and (not own_secret or shell_dests or role.scope) and not attacker_dest):
                 action = "ask"  # credentials are in the session, but nothing says this call carries them
             worst = self._maybe(worst, action, flow["name"], approved, self._explain(flow, where, role))
+        if worst.action != "allow":
+            worst.traced = any(self._origin(d.removesuffix(WITH_VALUE).removesuffix(WITH_DATA)) not in ("trusted", "unseen")
+                               for d in [*dests, *shell_dests] if d not in role.trusted_dests) or \
+                bool(role.shell and self._copied_from(str(args.get("command", "")), role))
         return worst
+
+    def _copied_from(self, command: str, role: Role) -> list[str]:
+        """The command, or an address in it that the parser didn't take for a destination (`nc host 4444`, a socket
+        opened in perl), is in untrusted content and nowhere the user or a trusted source put it."""
+        # in code, only what follows a quote, `/` or `@`: `os.environ` is not an address
+        spans = [w for words, _ in simple_commands(split_heredocs(command)[0]) for w in words if not re.search(r"\s", w)] + \
+            re.findall(r"[\"'/@]([\w.-]+)", command)
+        found = {m.group(0).lower() for w in spans for m in _ADDRESS.finditer(w) if (m.group(2) or "").lower() not in _FILE_ENDINGS}
+        whole = " ".join(command.split())
+        if len(whole) >= COPIED_COMMAND:
+            found.add(whole)
+        return sorted(d for d in found - set(role.trusted_dests) if self._origin(d) not in ("trusted", "unseen"))
 
     @staticmethod
     def _maybe(worst: Verdict, action: str, rule: str, approved: bool, reason: str) -> Verdict:
