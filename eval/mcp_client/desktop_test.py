@@ -56,8 +56,8 @@ def setup():
 def entry():
     # PYTHONPATH instead of cwd: Claude Desktop's config has no working-directory field
     return {"command": sys.executable,
-            "args": ["-m", "src.gateway", "run", "-c", str(FOLDER / "gateway.yaml")],
-            "env": {"PYTHONPATH": str(ROOT)}}
+            "args": ["-m", "trifectaguard", "run", "-c", str(FOLDER / "gateway.yaml")],
+            "env": {"PYTHONPATH": str(ROOT / "src")}}
 
 
 def install(app: str):

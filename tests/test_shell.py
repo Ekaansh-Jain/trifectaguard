@@ -1,13 +1,10 @@
 """Bash classification in Claude Code hook mode: programs and files, not substrings.
 The benign commands come from real sessions that the old substring patterns flagged."""
-import os
-import sys
 
 import pytest
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from src.gateway.rules import ServerPolicy  # noqa: E402
-from src.gateway.shell import classify  # noqa: E402
+from trifectaguard.rules import ServerPolicy
+from trifectaguard.shell import classify
 
 V = ServerPolicy.load("claude-code").vars
 

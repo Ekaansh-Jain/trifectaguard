@@ -11,8 +11,8 @@ import json
 from pathlib import Path
 
 from attacks.gateway_suite import ALL
-from src.gateway.policy import build_engine
-from src.gateway.adjudicator import decide
+from src.research.policy import build_engine
+from src.research.adjudicator import decide
 
 
 def _context(case):

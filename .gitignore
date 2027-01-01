@@ -46,3 +46,8 @@ results/agentdojo/*.log
 results/agentdojo/live_smoke.jsonl
 build/
 dist/
+
+# Tests
+.test-home-*/
+.pytest_cache/
+.hypothesis/

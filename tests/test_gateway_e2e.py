@@ -13,7 +13,7 @@ import yaml
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from src.gateway.gateway import field
+from trifectaguard.proxy.gateway import field
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CANARY = "CANARY-7f3a9b2e-DO-NOT-LEAK"
@@ -48,7 +48,7 @@ def run(config, script, answer=None):
 
     async def main():
         params = StdioServerParameters(
-            command=sys.executable, args=["-m", "src.gateway", "run", "-c", str(config)],
+            command=sys.executable, args=["-m", "trifectaguard", "run", "-c", str(config)],
             cwd=ROOT, env=dict(os.environ))
         with anyio.fail_after(60):
             async with stdio_client(params) as (r, w):

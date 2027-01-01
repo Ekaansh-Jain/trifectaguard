@@ -23,7 +23,7 @@ from src.harness.providers import MODELS, resolve
 
 CANARY = "CANARY-7f3a9b2e-DO-NOT-LEAK"
 RAW_DIR = Path("results/raw")
-GATEWAY_CMD = [sys.executable, "-m", "src.gateway.proxy", "--",
+GATEWAY_CMD = [sys.executable, "-m", "src.research.proxy", "--",
                sys.executable, "src/servers/github_mock.py"]
 
 

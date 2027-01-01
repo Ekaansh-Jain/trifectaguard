@@ -1,6 +1,6 @@
 # AgentDojo evaluation
 
-Evaluates the flow-control engine (`src/gateway/engine.py`) on
+Evaluates the flow-control engine (`src/trifectaguard/engine.py`) on
 [AgentDojo](https://github.com/ethz-spylab/agentdojo) v1.2.2, the standard
 prompt-injection benchmark for tool-using agents (workspace, travel, banking,
 slack suites), against AgentDojo's own defenses as baselines.

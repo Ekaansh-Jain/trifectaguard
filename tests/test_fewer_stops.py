@@ -8,8 +8,8 @@ import re
 
 import pytest
 
-from src.gateway.rules import ServerPolicy
-from src.gateway.shell import analyze
+from trifectaguard.rules import ServerPolicy
+from trifectaguard.shell import analyze
 from tests.test_hook import AWS, Claude
 
 V = {**ServerPolicy.load("claude-code").vars, "cwd": "/nonexistent"}
@@ -65,7 +65,7 @@ def test_a_server_you_list_yourself_wins_over_the_bundled_policy(tmp_path):
 
 def test_bundled_policies_must_be_a_boolean(tmp_path):
     import yaml
-    from src.gateway.config import Config
+    from trifectaguard.config import Config
     p = tmp_path / "c.yaml"
     p.write_text(yaml.safe_dump({"builtin": {"policy": "claude-code"}, "bundled_policies": "yes"}))
     with pytest.raises(ValueError, match="bundled_policies"):

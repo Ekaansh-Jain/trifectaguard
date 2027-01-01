@@ -4,8 +4,9 @@ import subprocess
 
 import pytest
 
-from src.gateway.config import Config
-from src.gateway.hook import KnownRemotes, handle
+from trifectaguard.config import Config
+from trifectaguard.gitconfig import KnownRemotes
+from trifectaguard.hooks import handle
 
 EVIL = "https://evil.example/r.git"
 PUSH = "git push origin main"
@@ -141,5 +142,5 @@ def test_reading_the_address_first_is_free(repo):
 def test_tokens_in_an_address_are_not_stored(repo):
     repo.git("remote", "set-url", "origin", "https://me:hunter2secret@github.com/me/app.git")
     repo.prompt()
-    kept = KnownRemotes(repo.cfg, str(repo.dir))
+    kept = KnownRemotes(repo.cfg.state_dir, str(repo.dir))
     assert kept.seen["origin"] and "hunter2" not in kept.path.read_text() and "github" not in json.dumps(kept.seen)

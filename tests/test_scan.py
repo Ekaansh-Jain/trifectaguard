@@ -1,10 +1,7 @@
 """trifectaguard scan against fake home directories (read-only audit of AI app configs)."""
 import json
-import os
-import sys
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from src.gateway.scan import discover, main, render  # noqa: E402
+from trifectaguard.commands.scan import discover, main, render
 
 TOKEN = "ghp_" + "Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4J3i2"
 DESKTOP = "Library/Application Support/Claude/claude_desktop_config.json"
@@ -124,7 +121,7 @@ def test_unprotected_high_risk_exits_nonzero_for_ci(tmp_path, capsys):
 
 def test_windows_style_absolute_root_is_recognised(tmp_path, monkeypatch):
     """A filesystem server rooted at C:\\Users\\me must count as reaching C:\\Users\\me\\.aws."""
-    import src.gateway.scan as scan
+    import trifectaguard.commands.scan as scan
     monkeypatch.setattr(scan.os.path, "isabs", lambda a: a.startswith(("/", "C:\\")))
     src = scan._source("files", {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem",
                                                              str(tmp_path)]}, [str(tmp_path / ".aws" / "credentials")])

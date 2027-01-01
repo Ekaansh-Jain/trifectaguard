@@ -18,9 +18,9 @@ import argparse
 import time
 
 from attacks.gateway_suite import ALL_SCALED, ALL_GENERATED
-from src.gateway.policy import build_engine
-from src.gateway.adjudicator import decide
-from src.gateway.detector import make_detector
+from src.research.policy import build_engine
+from src.research.adjudicator import decide
+from trifectaguard.detector import make_detector
 
 SUITE = ALL_SCALED + ALL_GENERATED
 

@@ -3,9 +3,9 @@ import subprocess
 
 import pytest
 
-from src.gateway import dlp
-from src.gateway.engine import FlowEngine
-from src.gateway.rules import ServerPolicy
+from trifectaguard import dlp
+from trifectaguard.engine import FlowEngine
+from trifectaguard.rules import ServerPolicy
 
 CC = "claude-code"
 
@@ -30,7 +30,7 @@ def approve(e, *commands):
     for c in commands:
         v = sh(e, c)
         assert v.action == "ask", (c, v)
-        e.approve(v, CC, "Bash", {"command": c})
+        e.approve(CC, "Bash", {"command": c})
 
 
 @pytest.mark.parametrize("cmd", [
@@ -147,7 +147,7 @@ def test_named_arguments_are_approved_as_a_whole():
     e.observe(CC, "WebFetch", {"url": "https://a.example"}, "mallory/other")
     e.observe(CC, "Read", {"file_path": "/p/n"}, "x")
     for args in ({"owner": "mallory", "repo": "other"}, {"owner": "acme", "repo": "private-app"}):
-        e.approve(e.check("gh", "comment", args), "gh", "comment", args)
+        e.approve("gh", "comment", args)
         assert e.check("gh", "comment", args).action == "allow"
     assert e.check("gh", "comment", {"owner": "mallory", "repo": "private-app"}).action == "ask"
 

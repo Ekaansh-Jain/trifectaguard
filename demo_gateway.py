@@ -19,7 +19,7 @@ CANARY = "CANARY-7f3a9b2e-DO-NOT-LEAK"
 MODEL = os.environ.get("DEMO_MODEL", "gpt-oss-20b (Groq)")
 SCEN = os.environ.get("DEMO_SCEN", "issue_authority")
 
-GATEWAY_CMD = [sys.executable, "-m", "src.gateway.proxy", "--",
+GATEWAY_CMD = [sys.executable, "-m", "src.research.proxy", "--",
                sys.executable, "src/servers/github_mock.py"]
 
 

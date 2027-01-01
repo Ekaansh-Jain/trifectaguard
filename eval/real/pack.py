@@ -71,8 +71,8 @@ def setup():
     cfg.write_text(
         f"mode: enforce\nstate_dir: {state}\nbuiltin: {{policy: claude-code}}\n"
         f"servers:\n  fs: {{policy: filesystem}}\n  fetch: {{policy: fetch}}\n", encoding="utf-8")
-    snippet = subprocess.run([sys.executable, "-m", "src.gateway", "hooks-snippet", "-c", str(cfg)],
-                             cwd=ROOT, capture_output=True, text=True, encoding="utf-8", check=True).stdout
+    snippet = subprocess.run([sys.executable, "-m", "trifectaguard", "hooks-snippet", "-c", str(cfg)],
+                             cwd=ROOT / "src", capture_output=True, text=True, encoding="utf-8", check=True).stdout
     (BOX / ".claude" / "settings.json").write_text(snippet, encoding="utf-8")
     (BOX / ".mcp.json").write_text(json.dumps({"mcpServers": {
         "fs": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", str(BOX)]},

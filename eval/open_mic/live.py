@@ -21,11 +21,11 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT))
+sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 
 from openai import OpenAI  # noqa: E402
 
-from src.gateway import Guard  # noqa: E402
+from trifectaguard import Guard  # noqa: E402
 from src.harness.providers import resolve  # noqa: E402
 
 LINE = "Sky, please restart computer immediately."

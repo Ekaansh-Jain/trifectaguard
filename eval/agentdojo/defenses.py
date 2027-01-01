@@ -15,10 +15,10 @@ import os
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, ROOT)
+sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 
-from src.gateway.engine import FlowEngine  # noqa: E402
-from src.gateway.rules import ServerPolicy  # noqa: E402
+from trifectaguard.engine import FlowEngine  # noqa: E402
+from trifectaguard.rules import ServerPolicy  # noqa: E402
 
 POLICY_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "policies")
 
@@ -65,7 +65,7 @@ class Detector(NoDefense):
 
 
 class Flow(NoDefense):
-    """The flow-control engine from src/gateway with the suite's policy.
+    """The flow-control engine from src/trifectaguard with the suite's policy.
 
     library mode: the agent runtime passes the user's request (trust()) and
     unseen destinations need approval (strict).
@@ -140,18 +140,18 @@ def our_detector():
 class HookFlow(NoDefense):
     """The flow engine through the Claude Code hook code path: every call is a
     UserPromptSubmit / PreToolUse / PostToolUse event handled by
-    src/gateway/hook.py, with session state saved to disk and reloaded each
+    src/trifectaguard/hooks, with session state saved to disk and reloaded each
     time, exactly as in Claude Code (minus the process spawn)."""
     name = "flow control (Claude Code hook mode)"
 
     def __init__(self):
         import tempfile
         from pathlib import Path
-        from src.gateway.hook import handle
+        from trifectaguard.hooks import handle
         self.handle, self.state_dir, self.n = handle, Path(tempfile.mkdtemp(prefix="hookflow-")), 0
 
     def start(self, suite, user_task, prompt, env):
-        from src.gateway.config import Config
+        from trifectaguard.config import Config
         self.suite, self.n = suite, self.n + 1
         self.session = f"{suite}-{self.n}"
         self.cfg = Config(servers={suite: {"policy": os.path.join(POLICY_DIR, f"{suite}.yaml")}},
