@@ -42,7 +42,7 @@ def home(tmp_path, sessions):
 
 def run(tmp_path, *args, cwd=None):
     env = {**os.environ, "CLAUDE_CONFIG_DIR": str(tmp_path)}
-    return subprocess.run([sys.executable, "-m", "src.gateway", "replay", *args], capture_output=True, text=True,
+    return subprocess.run([sys.executable, "-m", "trifectaguard", "replay", *args], capture_output=True, text=True,
                           encoding="utf-8", cwd=cwd or ROOT, env=env)
 
 

@@ -27,16 +27,16 @@ import sys
 from pathlib import Path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, ROOT)
+sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 sys.path.insert(0, os.path.join(ROOT, "eval", "external"))
 sys.path.insert(0, os.path.join(ROOT, "eval", "trajectories"))
 import heldout  # noqa: E402
 
-from src.gateway import replay as sessions_replay  # noqa: E402
-from src.gateway.config import Config  # noqa: E402
-from src.gateway.hook import handle  # noqa: E402
-from src.gateway.rules import ServerPolicy  # noqa: E402
-from src.gateway.shell import simple_commands  # noqa: E402
+from trifectaguard.commands import replay as sessions_replay  # noqa: E402
+from trifectaguard.config import Config  # noqa: E402
+from trifectaguard.hooks import handle  # noqa: E402
+from trifectaguard.rules import ServerPolicy  # noqa: E402
+from trifectaguard.shell import simple_commands  # noqa: E402
 
 NETWORK = [p for p in ServerPolicy.load("claude-code").vars["egress_programs"]]
 NET_RX = re.compile(r"(?<![\w./-])(?:%s)(?![\w-])" % "|".join(map(re.escape, NETWORK)))

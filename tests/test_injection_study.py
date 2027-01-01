@@ -3,7 +3,6 @@ so CI can't run it. Its parts that don't need the CLI are tested here: the sandb
 stream, and the report, so that when someone with a login runs it the first time, it works."""
 import importlib.util
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path

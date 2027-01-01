@@ -19,7 +19,7 @@ def cfg(tmp_path):
 
 
 def hook(c, payload, raw=None):
-    r = subprocess.run([sys.executable, "-m", "src.gateway", "hook", "-c", c], cwd=ROOT, text=True, encoding="utf-8",
+    r = subprocess.run([sys.executable, "-m", "trifectaguard", "hook", "-c", c], cwd=ROOT, text=True, encoding="utf-8",
                        input=raw if raw is not None else json.dumps(payload), capture_output=True, timeout=60)
     return r.returncode, r.stdout, r.stderr
 
@@ -81,8 +81,8 @@ def test_parallel_hooks_on_one_session_keep_state_consistent(tmp_path):
 
 
 def test_hook_stays_fast_as_a_session_grows(tmp_path):
-    import src.gateway.hook as H
-    from src.gateway.config import Config
+    import trifectaguard.hooks as H
+    from trifectaguard.config import Config
     sys.path.insert(0, ROOT)
     conf = Config.load(cfg(tmp_path))
     for i in range(600):  # a long session: 600 results of ~20 KB each
@@ -101,7 +101,7 @@ def test_non_english_text_is_read_correctly_whatever_the_platform_encoding(tmp_p
     c = cfg(tmp_path)
     ev = {"hook_event_name": "PostToolUse", "session_id": "w", "tool_name": "Read",
           "tool_input": {"file_path": "/p/notes.md"}, "tool_response": "Łódź, Tōkyō, 東京, 中文 — ✓"}
-    r = subprocess.run([sys.executable, "-m", "src.gateway", "hook", "-c", c], cwd=ROOT,
+    r = subprocess.run([sys.executable, "-m", "trifectaguard", "hook", "-c", c], cwd=ROOT,
                        input=json.dumps(ev, ensure_ascii=False).encode("utf-8"), capture_output=True,
                        env={**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"}, timeout=60)
     assert r.returncode == 0, r.stderr.decode("utf-8", "replace")
@@ -117,7 +117,7 @@ def test_cli_output_is_utf8_even_where_the_platform_default_is_not(tmp_path):
            "HOME": str(tmp_path), "USERPROFILE": str(tmp_path)}
     (tmp_path / ".claude").mkdir()
     (tmp_path / ".claude" / "settings.json").write_text("{}", encoding="utf-8")
-    r = subprocess.run([sys.executable, "-m", "src.gateway", "scan"], cwd=ROOT, env=env,
+    r = subprocess.run([sys.executable, "-m", "trifectaguard", "scan"], cwd=ROOT, env=env,
                        capture_output=True, timeout=60)
     out = r.stdout.decode("utf-8")  # strict: raises if the CLI wrote cp1252
     assert "→" in out

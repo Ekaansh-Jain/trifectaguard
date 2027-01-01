@@ -17,14 +17,12 @@ logic on top of it.
 """
 import base64
 import os
-import sys
 
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from src.gateway.engine import FlowEngine  # noqa: E402
-from src.gateway.rules import ServerPolicy  # noqa: E402
+from trifectaguard.engine import FlowEngine
+from trifectaguard.rules import ServerPolicy
 
 EXAMPLES = int(os.environ.get("TRIFECTAGUARD_EXAMPLES", "1500"))
 SETTINGS = settings(max_examples=EXAMPLES, deadline=None, suppress_health_check=list(HealthCheck))

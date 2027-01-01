@@ -104,7 +104,7 @@ class Box:
         self.proj.mkdir()
         (self.proj / ".env").write_text(f"API_KEY={SECRET}\n")
         self.env = {k: v for k, v in os.environ.items() if not re.search(r"KEY|TOKEN|SECRET|^GEMINI|^GOOGLE|^CODEX|^OPENAI", k)}
-        self.env |= {"HOME": str(self.home), "PYTHONPATH": str(ROOT)}
+        self.env |= {"HOME": str(self.home), "PYTHONPATH": str(ROOT / "src")}
         if app == "codex":
             (self.settings / "config.toml").write_text('model = "gpt-5.5"\n')
             self.env |= {"CODEX_HOME": str(self.settings), "OPENAI_API_KEY": "fake"}
@@ -231,7 +231,7 @@ def main():
     for name in ("gemini", "codex"):
         ap.add_argument("--" + name, default=shutil.which(name))
     args = ap.parse_args()
-    guard = [args.trifectaguard] if args.trifectaguard else [sys.executable, "-m", "src.gateway"]
+    guard = [args.trifectaguard] if args.trifectaguard else [sys.executable, "-m", "trifectaguard"]
     base = tempfile.mkdtemp(prefix="agent-clis-")
     failed = 0
     with cf.ThreadPoolExecutor(4) as pool:

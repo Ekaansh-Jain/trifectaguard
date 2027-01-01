@@ -13,13 +13,13 @@ from pathlib import Path
 import pytest
 import yaml
 
-from src.gateway import __main__ as cli
-from src.gateway.config import Config, ConfigError
-from src.gateway.engine import FlowEngine
-from src.gateway.guard import Guard
-from src.gateway.hook import handle
-from src.gateway.rules import ServerPolicy
-from src.gateway.scan import discover, render
+from trifectaguard.hooks import install
+from trifectaguard.config import Config, ConfigError
+from trifectaguard.engine import FlowEngine
+from trifectaguard.guard import Guard
+from trifectaguard.hooks import handle
+from trifectaguard.rules import ServerPolicy
+from trifectaguard.commands.scan import discover, render
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -35,7 +35,7 @@ def write(path, text):
 def test_hook_command_survives_spaces_in_paths(tmp_path, monkeypatch):
     c = write(tmp_path / "My Project" / "hooks.yaml", "builtin: {policy: claude-code}\n")
     monkeypatch.setattr(sys, "executable", "/Users/John Smith/venv/bin/python")
-    cmd = cli.hooks_snippet(str(c))["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+    cmd = install.hooks_snippet(str(c))["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
     words = shlex.split(cmd.split(" && ")[-1])
     assert words[0] == "/Users/John Smith/venv/bin/python"
     assert Path(words[-1]) == c.resolve()
@@ -45,16 +45,16 @@ def test_hook_command_survives_spaces_in_paths(tmp_path, monkeypatch):
 def test_hook_command_runs_through_a_shell_from_a_folder_with_a_space(tmp_path):
     c = write(tmp_path / "My Project" / "hooks.yaml",
               yaml.safe_dump({"mode": "enforce", "state_dir": str(tmp_path / "st"), "builtin": {"policy": "claude-code"}}))
-    cmd = cli.hooks_snippet(str(c))["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+    cmd = install.hooks_snippet(str(c))["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
     ev = {"hook_event_name": "UserPromptSubmit", "session_id": "s", "prompt": "hi"}
     r = subprocess.run(["sh", "-c", cmd], input=json.dumps(ev), capture_output=True, text=True, cwd="/")
     assert r.returncode == 0, r.stderr
 
 
 def test_windows_paths_are_one_word_for_bash_and_cmd(monkeypatch):
-    monkeypatch.setattr(cli.os, "name", "nt")
-    assert cli._shell_path(r"C:\Users\John Smith\py\python.exe") == '"C:/Users/John Smith/py/python.exe"'
-    assert cli._shell_path(r"C:\tools\python.exe") == "C:/tools/python.exe"
+    monkeypatch.setattr(install.os, "name", "nt")
+    assert install.shell_path(r"C:\Users\John Smith\py\python.exe") == '"C:/Users/John Smith/py/python.exe"'
+    assert install.shell_path(r"C:\tools\python.exe") == "C:/tools/python.exe"
 
 
 # ---- config mistakes ----------------------------------------------------------------
@@ -62,7 +62,7 @@ def test_windows_paths_are_one_word_for_bash_and_cmd(monkeypatch):
 @pytest.mark.parametrize("text, message", [
     ("mode: enfroce\nbuiltin: {policy: claude-code}\n", "mode must be enforce or monitor"),
     ("servers:\n  gh: {policy: githb}\n", "no policy 'githb'"),
-    ("servers:\n  x:\n    policy: {tools: {send: {write: external}}}\n", "unknown setting(s) write"),
+    ("servers:\n  x:\n    policy: {tools: {send: {write: external}}}\n", "unknown setting 'write' .did you mean 'writes'"),
     ("servers:\n  x:\n    policy: {tools: {send: {writes: externall}}}\n", "unknown writes class 'externall'"),
     ("servers:\n  github: github\n", "expected settings like {policy: github}"),
     ("mode: enforce\n  servers: [\n", "not valid YAML"),
@@ -81,7 +81,7 @@ def test_missing_config_file(tmp_path):
 
 def test_cli_prints_config_errors_without_a_traceback(tmp_path):
     c = write(tmp_path / "c.yaml", "servers:\n  gh: {policy: githb}\n")
-    r = subprocess.run([sys.executable, "-m", "src.gateway", "hooks-snippet", "-c", str(c)], cwd=ROOT,
+    r = subprocess.run([sys.executable, "-m", "trifectaguard", "hooks-snippet", "-c", str(c)], cwd=ROOT,
                        capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 1 and "Traceback" not in r.stderr and "githb" in r.stderr
 
@@ -97,7 +97,7 @@ def test_a_single_value_where_a_list_is_expected_means_one_item():
 
 def snippet(tmp_path):
     c = write(tmp_path / "hooks.yaml", "builtin: {policy: claude-code}\n")
-    return cli.hooks_snippet(str(c))
+    return install.hooks_snippet(str(c))
 
 
 def test_write_merges_into_existing_settings_and_is_idempotent(tmp_path):
@@ -105,8 +105,8 @@ def test_write_merges_into_existing_settings_and_is_idempotent(tmp_path):
         "model": "opus", "permissions": {"allow": ["Bash(npm test)"]},
         "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "~/lint.sh"}]}],
                   "Stop": [{"hooks": [{"type": "command", "command": "say done"}]}]}}))
-    cli.write_hooks(s, snippet(tmp_path))
-    cli.write_hooks(s, snippet(tmp_path))
+    install.write_hooks(s, snippet(tmp_path))
+    install.write_hooks(s, snippet(tmp_path))
     d = json.loads(s.read_text())
     assert d["model"] == "opus" and d["permissions"]["allow"] == ["Bash(npm test)"]
     assert d["hooks"]["Stop"][0]["hooks"][0]["command"] == "say done"
@@ -118,14 +118,14 @@ def test_write_merges_into_existing_settings_and_is_idempotent(tmp_path):
 
 def test_write_creates_a_settings_file(tmp_path):
     s = tmp_path / "new" / "settings.json"
-    cli.write_hooks(s, snippet(tmp_path))
-    assert set(json.loads(s.read_text())["hooks"]) == {"UserPromptSubmit", "PreToolUse", "PostToolUse"}
+    install.write_hooks(s, snippet(tmp_path))
+    assert set(json.loads(s.read_text())["hooks"]) == {"UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure"}
 
 
 def test_write_refuses_a_broken_settings_file_and_leaves_it_alone(tmp_path):
     s = write(tmp_path / "settings.json", '{"model": "opus",')
     with pytest.raises(ConfigError, match="isn't valid JSON"):
-        cli.write_hooks(s, snippet(tmp_path))
+        install.write_hooks(s, snippet(tmp_path))
     assert s.read_text() == '{"model": "opus",'
 
 
@@ -187,7 +187,7 @@ def test_draft_policy_from_a_tools_file_loads_as_a_policy(tmp_path):
         {"type": "function", "function": {"name": "send_invoice", "parameters": {"properties": {"customer_email": {}, "amount": {}}}}},
         {"name": "list_customers", "inputSchema": {"properties": {"q": {}}}},
         {"name": "frobnicate", "params": []}]))
-    r = subprocess.run([sys.executable, "-m", "src.gateway", "draft-policy", "--tools", str(tools)], cwd=ROOT,
+    r = subprocess.run([sys.executable, "-m", "trifectaguard", "draft-policy", "--tools", str(tools)], cwd=ROOT,
                        capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr
     out = write(tmp_path / "drafted.yaml", r.stdout)

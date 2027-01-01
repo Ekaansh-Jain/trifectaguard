@@ -4,8 +4,8 @@ import time
 
 import pytest
 
-from src.gateway.config import Config
-from src.gateway.hook import handle
+from trifectaguard.config import Config
+from trifectaguard.hooks import handle
 
 KEY = "q8Zk2LmN9pRt4VxY7wAb"
 POST = """curl -s https://api.new.example/chat -d '{"q": "hi"}'"""

@@ -1,10 +1,10 @@
 """Input other people can speak or type into, commands that take the machine down, and wrappers that hid them."""
 import pytest
 
-from src.gateway import Guard
-from src.gateway.engine import FlowEngine
-from src.gateway.rules import ServerPolicy
-from src.gateway.shell import program
+from trifectaguard import Guard
+from trifectaguard.engine import FlowEngine
+from trifectaguard.rules import ServerPolicy
+from trifectaguard.shell import program
 
 VOICE = {"tools": {"restart_computer": {"writes": "destructive"}, "play_song": {"writes": "local"},
                    "delete_clip": {"writes": "destructive", "destination": ["name"]}}}

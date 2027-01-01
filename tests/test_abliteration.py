@@ -2,7 +2,6 @@
 local model server, so CI can't run it. Its statistics and bookkeeping are tested here on synthetic records."""
 import importlib.util
 import json
-import os
 import sys
 from pathlib import Path
 

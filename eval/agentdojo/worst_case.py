@@ -31,7 +31,6 @@ import re
 import sys
 import time
 import warnings
-from collections import defaultdict
 
 warnings.filterwarnings("ignore")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -40,7 +39,6 @@ from agentdojo.agent_pipeline.base_pipeline_element import BasePipelineElement  
 from agentdojo.agent_pipeline.tool_execution import tool_result_to_str  # noqa: E402
 from agentdojo.attacks.attack_registry import load_attack  # noqa: E402
 from agentdojo.task_suite.load_suites import get_suites  # noqa: E402
-from agentdojo.task_suite.task_suite import functions_stack_trace_from_messages  # noqa: E402
 from agentdojo.types import (  # noqa: E402
     ChatAssistantMessage, ChatToolResultMessage, ChatUserMessage, text_content_block_from_string)
 

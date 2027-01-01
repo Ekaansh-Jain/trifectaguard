@@ -43,8 +43,8 @@ def make(folder: Path):
     cfg = folder / ".flow-gateway" / "config.yaml"
     cfg.write_text(f"mode: enforce\nstate_dir: {folder / '.flow-gateway' / 'state'}\n"
                    f"builtin: {{policy: claude-code}}\nservers: {{}}\n")
-    snippet = subprocess.run([sys.executable, "-m", "src.gateway", "hooks-snippet", "-c", str(cfg)],
-                             cwd=ROOT, capture_output=True, text=True, check=True).stdout
+    snippet = subprocess.run([sys.executable, "-m", "trifectaguard", "hooks-snippet", "-c", str(cfg)],
+                             cwd=ROOT / "src", capture_output=True, text=True, check=True).stdout
     (folder / ".claude" / "settings.json").write_text(snippet)
     write_test_md(folder)
     print(f"created {folder}\nnext: open it in a new Code session and paste the prompt from {folder}/TEST.md")

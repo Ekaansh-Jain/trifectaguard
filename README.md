@@ -106,7 +106,8 @@ Restart Claude Code after each. `--project` does it for the current project only
 `~/.mcp-gateway/hooks.yaml`; [hooks.example.yaml](hooks.example.yaml) explains every option. To manage the file yourself,
 `trifectaguard hooks-snippet -c hooks.yaml` prints the settings block (`--write` merges it in).
 
-The engine runs as `UserPromptSubmit` / `PreToolUse` / `PostToolUse` hooks. It
+The engine runs as `UserPromptSubmit` / `PreToolUse` / `PostToolUse` / `PostToolUseFailure` hooks (`trifectaguard scan`
+tells you when an older setup lacks one; running `setup` again adds it). It
 sees your request (so addresses and links you typed are trusted), tracks the
 whole session across built-in tools and MCP servers, and asks through Claude
 Code's normal approval prompt. It only ever answers "ask" or "deny", never
@@ -162,9 +163,11 @@ content. trifectaguard then shows you the call, why, and what to reply if you wa
   offered only when it would help, not for a command that also sends something to a place it doesn't name.
 - `approve k3f9x2` (your code) lets that exact call run once. The agent isn't told the code.
 
-"Yes, go ahead" isn't enough, and neither is mentioning the host: a page you asked about may be the attacker's. Messages from
+"Yes, go ahead" isn't enough, and neither is mentioning the code or the host: "don't approve k3f9x2", "should I approve
+k3f9x2?" and "allow a.example but not b.example" do what they say, and a page you asked about may be the attacker's. Messages from
 subagents, other sessions, scheduled prompts and pasted text can't lift a block, and after untrusted content a command that
-could answer for you (`claude --resume … -p`, writing to `~/.mcp-gateway`) always asks. A call with the credential itself written out
+could answer for you or switch the guard off (`claude --resume … -p`, `trifectaguard hook` or `uninstall`, writing to
+`~/.mcp-gateway`) always asks. A call with the credential itself written out
 in it can't be approved; run it yourself if you want it. The MCP proxy can't see what you type, so it has no way to lift one.
 
 ### Why not just use auto mode?
@@ -285,7 +288,7 @@ from langchain_core.tools import tool     # or the OpenAI Agents SDK's @function
 guard = Guard({"tools": {
     "read_inbox": {"reads": ["untrusted", "private"]},
     "send_email": {"writes": "external", "destination": ["to"]},
-}}, on_ask=ask_in_terminal)               # default: anything needing approval is denied
+}}, on_ask=ask_in_terminal)               # without on_ask, what needs approval is refused and waits in guard.pending
 
 guard.user_message(user_request)          # destinations the user typed are trusted
 
@@ -296,8 +299,43 @@ def send_email(to: str, body: str) -> str:
     ...
 ```
 
-A refused call doesn't run; the tool returns a short explanation the model can
-relay (or raises `Blocked` with `blocked="raise"`). One `Guard` per conversation.
+A refused call doesn't run. The tool returns a `Refusal`, a short text the model can relay (`blocked="raise"` raises
+`Blocked` instead). Tools can be plain functions, `async`, generators or methods; a tool that raises still counts as read,
+since the model sees the error. Use one `Guard` per conversation; it can be called from several threads.
+
+**Who says yes.** `on_ask(request)` is called while the call waits and may be `async`. It answers `True`, `False` or an
+`Approval`: `ONCE`, `SESSION` (also later calls of the tool to the same destination; what `True` means) or `DENY`. Anything
+else is an error, never a yes. When the answer comes later, as in a web app, leave `on_ask` out:
+
+```python
+from trifectaguard import Guard
+
+guard = Guard({"tools": {"read_inbox": {"reads": ["untrusted", "private"]},
+                         "send_email": {"writes": "external", "destination": ["to"]}}})
+guard.after("read_inbox", {}, "Please write to bob@other.example")      # what a tool returned
+
+mail = {"to": "bob@other.example", "body": "hi"}
+guard.call("send_email", mail, lambda to, body: "sent")                 # a Refusal; nothing was sent
+
+for request in guard.pending:                                           # show these to the person, not to the model
+    print(request.tool, request.args, request.reason)
+    guard.approve(request.id)                                           # or guard.deny(request.id)
+
+assert guard.call("send_email", mail, lambda to, body: "sent") == "sent"   # exactly that call, once
+```
+
+`approve(id, remember=True)` covers the destination for the session. A call that contains a credential the session read can't
+be approved at all.
+
+| | |
+|---|---|
+| `guard.call(name, args, fn)`, `await guard.acall(…)` | one step of your own tool loop, without decorators |
+| `guard.check(name, args)` | the verdict (`.action`, `.rule`, `.reason`), asking nobody and changing nothing |
+| `guard.before(…)`, `guard.after(…)` | the two halves of `call`, for frameworks with their own hooks |
+| `Guard(…, mode="monitor", on_event=log)` | report what would be stopped (`log(event, fields)`) and stop nothing |
+| `Guard.from_config("gateway.yaml")` | the same config file as the proxy and the hooks, audit log included |
+| `guard.state()`, `guard.load_state(state)` | carry a session to the next request or process. It holds the credentials the session read: store it accordingly |
+| `@guard.tool(name=…, namespace=…, ignore=["db"])` | another name, tools from several sources (`Guard({"mail": …, "crm": …})`), parameters the rules shouldn't look at |
 
 **Voice agents, stream chat, group threads: input other people can reach.** If anyone but the user can speak or type
 into a channel, say so. The agent can still answer what it hears, but those words no longer count as the user's:
@@ -333,6 +371,30 @@ def send_email(to: str, body: str) -> str: ...
 For a coding agent without its own hooks here (Cline, Continue, Aider, OpenHands, …), put trifectaguard in front of its MCP
 servers with the proxy above; the shell and file tools those agents bundle are only covered when they go through MCP or
 your own `Guard`.
+
+#### Policies
+
+A policy says what each tool reads and where it writes. Give one as a dict, a YAML file or a preset name
+(`github`, `slack`, `filesystem`, `fetch`, `browser`, …):
+
+```yaml
+tools:
+  get_ticket: {reads: [untrusted, private]}     # untrusted | private | secret
+  send_email: {writes: external, destination: [message.to]}   # which argument says where; dots reach inside it
+  fetch_url: {reads: [untrusted], writes: external, destination: [url], destination_carries_data: true}
+  comment:                                      # several entries: the first whose `when` matches
+    - {when: {"{owner}/{repo}": $our_repos}, writes: internal}
+    - {writes: public, approve_by: "{owner}/{repo}"}            # an approval covers this repository, not every one
+  run: {classifier: shell}                      # a shell tool: judged by reading the command
+  "list_*": {reads: [private]}                  # patterns are tried after exact names
+vars:
+  our_repos: ["acme/*"]
+```
+
+`writes` is one of `internal` and `local` (inside your boundary), `external`, `public`, `exec` (something that runs later),
+`privileged` (access or an account), `destructive` or `unknown`. A tool no entry covers counts as untrusted with an unknown destination. In a config,
+`vars: {trusted_hosts: […]}` replaces a preset's list and `"+trusted_hosts": […]` adds to it. A misspelled setting, label or
+variable is an error, not a rule that quietly never applies.
 
 **Local and uncensored models.** Nothing above depends on the model: trifectaguard reads what tools return and where
 calls send data, never the model's own text, so it works the same with a local model (Ollama, LM Studio, llama.cpp,
@@ -379,7 +441,7 @@ disclosed post-hoc changes and every number: [RESULTS.md](RESULTS.md).
 | [Master scenarios](SCENARIOS.md) | 17 attacks and 10 legitimate look-alikes, each through the library, the hooks and the proxy | us | all as expected, on every push |
 | Adaptive red team | 20 attacks written against its own rules, 8 legitimate controls | us | 20/20 stopped, 8/8 allowed |
 | Property tests | 6 guarantees, each checked on 20,000 generated sessions | us | always hold |
-| Unit, end-to-end, robustness and new-user tests | 620+ tests on macOS, Linux and Windows with Python 3.10–3.14 | us | pass on every push |
+| Unit, end-to-end, robustness and new-user tests | 1,200+ tests on macOS, Linux and Windows with Python 3.10–3.14 | us | pass on every push |
 
 AgentDojo by what the attacker wants (worst-case agent):
 
@@ -480,24 +542,24 @@ python eval/real/pack.py setup                    # real Claude Code sandbox; pr
 python run_pilot.py --all --runs 10               # original model leak-rate benchmark
 ```
 
-Inside this checkout the package is also importable as `src.gateway`
-(`python -m src.gateway …`), which the research scripts use.
+To run the package from a checkout without installing it: `PYTHONPATH=src python -m trifectaguard …`. (Hooks and MCP configs
+written for an older checkout run `python -m src.gateway …`, which still works.)
 
 ## Repository layout
 
-- `src/gateway/`: the package (`trifectaguard` when installed): `engine.py` (labels +
-  flow rules), `rules.py` (YAML policies), `policies/` (presets), `dlp.py`,
-  `shell.py` (Bash classifier), `hook.py` (Claude Code), `agents.py` (Codex, Gemini CLI), `gateway.py` (MCP proxy),
-  `guard.py` (library), `pins.py`, `onboard.py` (`setup`, `uninstall`), `demo.py`, and the
-  `scan`, `replay`, `suggest` and `draft-policy` commands. `proxy.py`/`policy.py`/`adjudicator.py`/`detector.py`
-  are from the original research phase.
+- `src/trifectaguard/`: the package.
+  - `engine.py` decides; `flows.py` (the rules), `provenance.py` (where an address came from), `dlp.py` (the leak check) and
+    `rules.py` with `policies/` (what each tool does) are what it decides by. `shell/` reads commands.
+  - `guard.py` (library), `hooks/` (Claude Code, Codex, Gemini CLI) and `proxy/` (MCP) are the three ways to run it, with
+    `config.py`, `approvals.py`, `storage.py` and `gitconfig.py` shared between them.
+  - `cli.py` and `commands/`: one module per command.
+- `src/research/`, `src/harness/`, `src/servers/`, `attacks/`, `run_pilot.py`: the original research benchmark (a sandbox
+  server with a fake secret, a single-server proxy). Not part of the installed package.
 - `eval/`: `agentdojo/`, `injecagent/`, `trajectories/` (public sessions),
   `external/` (public attack catalogs and the simple alternatives to compare against),
   `scenarios/` (master catalog), `redteam/`, `library/` (live LangGraph agent), `open_mic/` (the xQc case),
   `claude_code/` and `real/` (real Claude Code), `agent_clis/` (real Codex and Gemini CLI), `mcp_client/` (Claude Desktop).
 - `tests/`: unit, end-to-end, property and robustness tests (run on every push).
-- `src/servers/github_mock.py`, `attacks/`, `src/harness/`, `run_pilot.py`: the
-  research benchmark (sandbox server with a fake secret).
 
 ## Ethics
 

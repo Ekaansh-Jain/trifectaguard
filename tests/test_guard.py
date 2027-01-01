@@ -1,13 +1,10 @@
 """Library mode: Guard around plain functions and real framework tools."""
 import asyncio
 import json
-import os
-import sys
 
 import pytest
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from src.gateway import Blocked, Guard  # noqa: E402
+from trifectaguard import Blocked, Guard
 
 POLICY = {"tools": {
     "read_inbox": {"reads": ["untrusted", "private"]},

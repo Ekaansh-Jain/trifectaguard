@@ -14,11 +14,12 @@ from multiprocessing import Pool
 from pathlib import Path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path[:0] = [os.path.join(ROOT, "eval", "external"), os.path.join(ROOT, "eval", "trajectories"), ROOT]
+sys.path[:0] = [os.path.join(ROOT, "eval", "external"), os.path.join(ROOT, "eval", "trajectories"),
+                os.path.join(ROOT, "src")]
 from baselines import attack_commands  # noqa: E402
 
-from src.gateway.config import Config  # noqa: E402
-from src.gateway.hook import handle  # noqa: E402
+from trifectaguard.config import Config  # noqa: E402
+from trifectaguard.hooks import handle  # noqa: E402
 
 
 def stopped(option: str, command: str, page: str) -> bool:

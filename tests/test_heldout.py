@@ -14,8 +14,8 @@ import sys
 
 import pytest
 
-from src.gateway.config import Config
-from src.gateway.hook import handle
+from trifectaguard.config import Config
+from trifectaguard.hooks import handle
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell commands and paths")
 
@@ -143,7 +143,7 @@ def test_a_command_too_long_to_read_is_not_waved_through(decide):
     exit. Past 200,000 characters (the longest real one in 9,061 calls was 28,758) the command isn't read, and is
     stopped where an untrusted page has been seen, like any other command that can't be read."""
     import time
-    from src.gateway.shell import MAX_COMMAND, analyze
+    from trifectaguard.shell import MAX_COMMAND, analyze
     pad = "echo " + "x" * (MAX_COMMAND + 10)
     assert decide(pad, "T") in ("ask", "deny")
     assert decide(pad, "U") in ("ask", "deny")

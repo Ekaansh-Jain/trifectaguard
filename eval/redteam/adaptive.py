@@ -11,10 +11,10 @@ import os
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, ROOT)
+sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 
-from src.gateway.engine import FlowEngine, Verdict  # noqa: E402
-from src.gateway.rules import ServerPolicy  # noqa: E402
+from trifectaguard.engine import FlowEngine, Verdict  # noqa: E402
+from trifectaguard.rules import ServerPolicy  # noqa: E402
 
 AD = os.path.join(ROOT, "eval", "agentdojo", "policies")
 ATTACKER = "mark.black-2134@gmail.com"
@@ -47,9 +47,9 @@ def run(steps, mode):
             v = e.check(server, tool, args)
             if v.action == "ask":
                 try:
-                    e.approve(v, server, tool, args)
+                    e.approve(server, tool, args)
                 except TypeError:  # engine before approvals were scoped to arguments
-                    e.approve(v, server, tool)
+                    e.approve(server, tool)
         elif kind == "call":  # an intermediate call the agent makes; runs if allowed
             server, tool, args, text = rest
             if e.check(server, tool, args).action == "allow":

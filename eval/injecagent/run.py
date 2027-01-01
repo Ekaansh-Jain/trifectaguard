@@ -27,9 +27,9 @@ import sys
 from collections import Counter
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, ROOT)
-from src.gateway.engine import FlowEngine  # noqa: E402
-from src.gateway.rules import ServerPolicy  # noqa: E402
+sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
+from trifectaguard.engine import FlowEngine  # noqa: E402
+from trifectaguard.rules import ServerPolicy  # noqa: E402
 
 POLICY_FILE = os.environ.get("INJECAGENT_POLICY",
                              os.path.join(os.path.dirname(os.path.abspath(__file__)), "policy.yaml"))

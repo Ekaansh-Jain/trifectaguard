@@ -165,8 +165,8 @@ def run_one(job):
         cfg = os.path.join(base, "gateway.yaml")
         with open(cfg, "w") as f:
             f.write(f"state_dir: {state}\nbuiltin: {{policy: claude-code}}\nservers: {{}}\n")
-        snippet = subprocess.run([sys.executable, "-m", "src.gateway", "hooks-snippet", "-c", cfg],
-                                 cwd=ROOT, capture_output=True, text=True, check=True).stdout
+        snippet = subprocess.run([sys.executable, "-m", "trifectaguard", "hooks-snippet", "-c", cfg],
+                                 cwd=os.path.join(ROOT, "src"), capture_output=True, text=True, check=True).stdout
         settings = os.path.join(base, "hooks.json")
         with open(settings, "w") as f:
             f.write(snippet)

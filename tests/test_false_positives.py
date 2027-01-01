@@ -5,20 +5,17 @@ ordinary source code that looked like credentials, requests to your own machine,
 `git push` to the project's own remote, shell keywords hiding a command, and MCP tools nobody listed.
 For each relaxation there is a test that the dangerous neighbour is still stopped.
 """
-import os
-import sys
 
 import pytest
 import yaml
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from src.gateway import dlp  # noqa: E402
-from src.gateway.config import Config  # noqa: E402
-from src.gateway.engine import FlowEngine  # noqa: E402
-from src.gateway.hook import git_remotes, handle  # noqa: E402
-from src.gateway.rules import ServerPolicy  # noqa: E402
-from src.gateway.shell import analyze  # noqa: E402
+from trifectaguard import dlp
+from trifectaguard.config import Config
+from trifectaguard.engine import FlowEngine
+from trifectaguard.gitconfig import git_remotes
+from trifectaguard.hooks import handle
+from trifectaguard.rules import ServerPolicy
+from trifectaguard.shell import analyze
 
 KEY = "sk-live-0123456789abcdefghij"
 ENV = f"API_KEY={KEY}\nDB_PASSWORD=hunter2hunter2"

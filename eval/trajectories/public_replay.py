@@ -25,10 +25,10 @@ from collections import Counter
 from pathlib import Path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, ROOT)
-from src.gateway.config import Config  # noqa: E402
-from src.gateway.hook import handle  # noqa: E402
-from src.gateway.replay import _brief  # noqa: E402
+sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
+from trifectaguard.config import Config  # noqa: E402
+from trifectaguard.hooks import handle  # noqa: E402
+from trifectaguard.commands.replay import _brief  # noqa: E402
 
 EXAMPLES = 12  # how many stopped commands to keep per variant (--examples)
 ISSUE = re.compile(r"<issue_description>(.*?)</issue_description>", re.S)

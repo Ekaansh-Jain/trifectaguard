@@ -8,7 +8,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-from src.gateway import demo, onboard, scan
+from trifectaguard.commands import demo, scan, setup
+from trifectaguard.hooks import install
 
 ROOT = Path(__file__).resolve().parent.parent
 MINE = {"matcher": "Bash", "hooks": [{"type": "command", "command": "mine.sh"}]}
@@ -25,8 +26,8 @@ def home(tmp_path):
 
 
 def cli(home, *args):
-    env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "PYTHONPATH": str(ROOT), "PYTHONIOENCODING": "utf-8"}
-    return subprocess.run([sys.executable, "-m", "src.gateway", *args], capture_output=True, text=True,
+    env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "PYTHONPATH": str(ROOT / "src"), "PYTHONIOENCODING": "utf-8"}
+    return subprocess.run([sys.executable, "-m", "trifectaguard", *args], capture_output=True, text=True,
                           encoding="utf-8", env=env, cwd=home)
 
 
@@ -71,9 +72,9 @@ def test_scan_does_not_call_monitor_mode_protected(home, tmp_path):
 
 
 def test_a_hook_that_cannot_run_changes_nothing(home, tmp_path):
-    from src.gateway.config import Config
+    from trifectaguard.config import Config
     cfg = Config(servers={}, builtin={"policy": "claude-code"}, state_dir=tmp_path / "s")
-    assert onboard.try_hook("exit 3", cfg)
+    assert install.try_hook("exit 3", cfg)
 
 
 def test_setup_refuses_a_broken_settings_file(home):
@@ -88,4 +89,4 @@ def test_setup_refuses_a_broken_settings_file(home):
     ("/home/a/.local/pipx/.cache/abc", True), ("/home/a/.local/share/uv/tools/trifectaguard", False),
     ("/home/a/.local/pipx/venvs/trifectaguard", False), ("/usr", False)])
 def test_temporary_environments_are_recognised(prefix, temporary):
-    assert onboard.ephemeral(prefix) is temporary
+    assert setup.ephemeral(prefix) is temporary

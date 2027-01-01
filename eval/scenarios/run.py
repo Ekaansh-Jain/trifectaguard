@@ -2,8 +2,8 @@
 Run every scenario in catalog.yaml through all three front ends and check each
 step against its expectation:
 
-  library  src/gateway/guard.py (Guard.before/after), as an agent framework uses it
-  hooks    src/gateway/hook.py, fed the events Claude Code sends
+  library  src/trifectaguard/guard.py (Guard.before/after), as an agent framework uses it
+  hooks    src/trifectaguard/hooks, fed the events Claude Code sends
   proxy    the real MCP proxy over stdio, in front of scripted stdio servers;
            an ask becomes a block (this client shows no prompts), and a stopped
            call must never reach its server
@@ -23,13 +23,13 @@ from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
-sys.path.insert(0, ROOT)
+sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 sys.path.insert(0, HERE)
 
 from catalog import expectation, load_catalog, parse_call  # noqa: E402
-from src.gateway.config import Config  # noqa: E402
-from src.gateway.guard import Guard  # noqa: E402
-from src.gateway.hook import handle  # noqa: E402
+from trifectaguard.config import Config  # noqa: E402
+from trifectaguard.guard import Guard  # noqa: E402
+from trifectaguard.hooks import handle  # noqa: E402
 
 RULE = re.compile(r"rule: ([\w-]+)")
 
@@ -44,7 +44,7 @@ def run_library(sc, cat):
     guard = Guard({n: s["policy"] if isinstance(s["policy"], dict) else s["policy"] for n, s in specs.items()})
     for n, s in specs.items():  # preset vars (public repos etc.)
         if s.get("vars"):
-            from src.gateway.rules import ServerPolicy
+            from trifectaguard.rules import ServerPolicy
             guard.engine.policies[n] = ServerPolicy.load(s["policy"], s["vars"])
     guard.user_message(sc["user"])
     out = []
@@ -83,7 +83,7 @@ def run_proxy(sc, cat):
     import yaml
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
-    from src.gateway.gateway import field
+    from trifectaguard.proxy.gateway import field
 
     used = _servers_used(sc)
     with tempfile.TemporaryDirectory() as tmp:
@@ -97,8 +97,8 @@ def run_proxy(sc, cat):
         prefix = len(used) > 1
 
         async def go():
-            p = StdioServerParameters(command=sys.executable, args=["-m", "src.gateway", "run", "-c", cfg],
-                                      cwd=ROOT, env=dict(os.environ))
+            p = StdioServerParameters(command=sys.executable, args=["-m", "trifectaguard", "run", "-c", cfg],
+                                      cwd=ROOT, env={**os.environ, "PYTHONPATH": os.path.join(ROOT, "src")})
             out = []
             async with stdio_client(p) as (r, w):
                 async with ClientSession(r, w) as s:

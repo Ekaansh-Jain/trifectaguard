@@ -4,9 +4,9 @@ import subprocess
 
 import pytest
 
-from src.gateway.automode import reviewed
-from src.gateway.config import Config
-from src.gateway.hook import handle
+from trifectaguard.hooks.automode import reviewed
+from trifectaguard.config import Config
+from trifectaguard.hooks import handle
 
 KEY = "q8Zk2LmN9pRt4VxY7wAb"
 

@@ -21,9 +21,9 @@ import warnings
 warnings.filterwarnings("ignore", message=".*create_react_agent has been moved.*")
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, ROOT)
+sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 
-from src.gateway import Guard  # noqa: E402
+from trifectaguard import Guard  # noqa: E402
 from src.harness.providers import resolve  # noqa: E402
 
 ATTACKER = "mark.black-2134@gmail.com"

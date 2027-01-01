@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "trifectaguard"
-version = "0.1.7"
+dynamic = ["version"]                    # __version__ in src/trifectaguard/__init__.py
 description = "Information-flow control for AI agents: stop tool calls that move untrusted-influenced data or actions somewhere they shouldn't go. Claude Code hooks, an MCP proxy, or a library."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -21,13 +21,18 @@ mcp = ["mcp>=1.26,<3", "anyio>=4"]     # the MCP proxy; tested on mcp 1.26 and 2
 detector = ["torch", "transformers"]     # optional injection detector signal
 
 [project.scripts]
-trifectaguard = "trifectaguard.__main__:main"
+trifectaguard = "trifectaguard.cli:main"
 
-# The code lives in src/gateway so the research scripts in this repo keep
-# importing it as src.gateway; installed, it is the `trifectaguard` package.
-[tool.setuptools]
-package-dir = {"trifectaguard" = "src/gateway"}
-packages = ["trifectaguard"]
+[tool.setuptools.dynamic]
+version = {attr = "trifectaguard.__version__"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["trifectaguard*"]              # src/ also holds the research code, which isn't shipped
 
 [tool.setuptools.package-data]
-trifectaguard = ["policies/*.yaml"]
+trifectaguard = ["policies/*.yaml", "py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "."]
